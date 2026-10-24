@@ -532,7 +532,7 @@ export interface InviteInfo {
 }
 
 // === Notifications ===
-export type NotificationType = 'SHARED_EXPENSE_CREATED' | 'SHARED_EXPENSE_DELETED' | 'SETTLEMENT_CREATED' | 'APP_UPDATE'
+export type NotificationType = 'SHARED_EXPENSE_CREATED' | 'SHARED_EXPENSE_DELETED' | 'SETTLEMENT_CREATED' | 'APP_UPDATE' | 'CREDIT_CARD_STATEMENT_IMPORTED'
 
 export interface Notification {
   id: string

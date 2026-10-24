@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -15,6 +16,8 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(statement)
 
 ACCOUNT_ID = "00000000-0000-0000-0000-000000000001"
+USER_ID = "00000000-0000-0000-0000-000000000002"
+NOTIFICATION_ID = "00000000-0000-0000-0000-000000000003"
 
 
 def entry(**overrides):
@@ -87,6 +90,62 @@ class BatchCLITest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("jsonb_to_recordset", run.stdout)
         self.assertTrue(run.stdout.rstrip().endswith("ROLLBACK;"))
+
+
+class NotificationTest(unittest.TestCase):
+    def test_notification_sql_is_idempotent_and_uses_statement_type(self):
+        payload = statement.validate_notification_payload({
+            "notification_id": NOTIFICATION_ID,
+            "user_id": USER_ID,
+            "title": "信用卡帳單已更新",
+            "body": "國泰 Cube 1234｜2026-10-16｜TWD 1,000",
+        })
+        sql = statement.notification_sql(payload)
+        self.assertIn("CREDIT_CARD_STATEMENT_IMPORTED", sql)
+        self.assertIn("'notifications'", sql)
+        self.assertIn("ON CONFLICT (id) DO NOTHING", sql)
+        self.assertIn(NOTIFICATION_ID, sql)
+
+    def test_notification_payload_rejects_unknown_secret_field(self):
+        with self.assertRaises(statement.BatchInputError) as raised:
+            statement.validate_notification_payload({
+                "notification_id": NOTIFICATION_ID,
+                "user_id": USER_ID,
+                "title": "title",
+                "body": "body",
+                "expo_push_token": "ExponentPushToken[secret]",
+            })
+        self.assertEqual(raised.exception.code, "UNKNOWN_FIELD")
+        self.assertNotIn("secret", str(raised.exception))
+
+    @mock.patch("urllib.request.urlopen")
+    def test_expo_push_uses_notifications_resource(self, urlopen):
+        response = mock.MagicMock()
+        response.status = 200
+        urlopen.return_value.__enter__.return_value = response
+        statement.send_expo_push(
+            "ExponentPushToken[value]", "信用卡帳單已更新", "body")
+        request = urlopen.call_args.args[0]
+        message = json.loads(request.data)[0]
+        self.assertEqual(message["data"], {"resource_type": "notifications"})
+
+    def test_notify_print_sql_works_without_database(self):
+        payload = {
+            "notification_id": NOTIFICATION_ID,
+            "user_id": USER_ID,
+            "title": "信用卡帳單已更新",
+            "body": "body",
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as source:
+            json.dump(payload, source, ensure_ascii=False)
+            source.flush()
+            run = subprocess.run(
+                [sys.executable, str(SCRIPT), "notify", "--input", source.name, "--print-sql"],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("CREDIT_CARD_STATEMENT_IMPORTED", run.stdout)
 
 
 if __name__ == "__main__":

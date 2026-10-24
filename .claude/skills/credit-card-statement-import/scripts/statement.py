@@ -43,6 +43,7 @@ import json
 import re
 import subprocess
 import sys
+import urllib.request
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -430,6 +431,143 @@ def cmd_batch(args):
         raise SystemExit(2)
 
 
+NOTIFICATION_FIELDS = {"notification_id", "user_id", "title", "body"}
+
+
+def validate_notification_payload(payload):
+    if not isinstance(payload, dict):
+        _batch_error("INVALID_PAYLOAD", "notification payload must be an object")
+    unknown = set(payload) - NOTIFICATION_FIELDS
+    if unknown:
+        _batch_error("UNKNOWN_FIELD", f"notification payload has unsupported fields: {', '.join(sorted(unknown))}")
+    missing = NOTIFICATION_FIELDS - set(payload)
+    if missing:
+        _batch_error("MISSING_FIELD", f"notification payload is missing: {', '.join(sorted(missing))}")
+    try:
+        notification_id = arg_uuid(str(payload["notification_id"]))
+        user_id = arg_uuid(str(payload["user_id"]))
+    except argparse.ArgumentTypeError as exc:
+        _batch_error("INVALID_FIELD", str(exc))
+    title = payload["title"]
+    body = payload["body"]
+    if not isinstance(title, str) or not title.strip() or len(title) > 255:
+        _batch_error("INVALID_FIELD", "title must be 1 to 255 characters")
+    if not isinstance(body, str) or not body.strip():
+        _batch_error("INVALID_FIELD", "body must be a non-empty string")
+    return {"notification_id": notification_id, "user_id": user_id,
+            "title": title, "body": body}
+
+
+def notification_sql(payload):
+    notification_id = payload["notification_id"]
+    user_id = payload["user_id"]
+    title = sql_lit(payload["title"])
+    body = sql_lit(payload["body"])
+    return f"""BEGIN;
+WITH inserted AS (
+  INSERT INTO notifications
+    (id, user_id, type, title, body, resource_type, resource_id, is_read, created_at)
+  VALUES
+    ('{notification_id}', '{user_id}', 'CREDIT_CARD_STATEMENT_IMPORTED',
+     {title}, {body}, 'notifications', NULL, false, now())
+  ON CONFLICT (id) DO NOTHING
+  RETURNING id
+), current AS (
+  SELECT n.id, n.user_id, n.type, n.title, n.body, n.resource_type,
+         u.expo_push_token
+    FROM notifications n
+    LEFT JOIN users u ON u.id = n.user_id
+   WHERE n.id = '{notification_id}'
+)
+SELECT json_build_object(
+  'ok', EXISTS (
+    SELECT 1 FROM current
+     WHERE user_id = '{user_id}'
+       AND type = 'CREDIT_CARD_STATEMENT_IMPORTED'
+       AND title = {title} AND body = {body}
+       AND resource_type = 'notifications'
+  ),
+  'error_code', CASE
+    WHEN NOT EXISTS (SELECT 1 FROM current) THEN 'NOTIFICATION_CREATE_FAILED'
+    WHEN EXISTS (
+      SELECT 1 FROM current
+       WHERE user_id <> '{user_id}' OR type <> 'CREDIT_CARD_STATEMENT_IMPORTED'
+          OR title <> {title} OR body <> {body} OR resource_type <> 'notifications'
+    ) THEN 'NOTIFICATION_ID_CONFLICT'
+    ELSE NULL
+  END,
+  'notification_id', '{notification_id}',
+  'notification_created', EXISTS (SELECT 1 FROM inserted),
+  'push_token', (SELECT expo_push_token FROM current)
+);
+COMMIT;
+"""
+
+
+def send_expo_push(token, title, body):
+    message = json.dumps([{
+        "to": token,
+        "title": title,
+        "body": body,
+        "data": {"resource_type": "notifications"},
+    }], ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        "https://exp.host/--/api/v2/push/send",
+        data=message,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        if response.status != 200:
+            raise RuntimeError(f"Expo push API returned {response.status}")
+
+
+def cmd_notify(args):
+    try:
+        if args.input == "-":
+            payload = json.load(sys.stdin)
+        else:
+            with open(args.input, encoding="utf-8") as source:
+                payload = json.load(source)
+        payload = validate_notification_payload(payload)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(json.dumps({"ok": False, "error_code": "INVALID_JSON", "message": str(exc)}))
+        raise SystemExit(2)
+    except BatchInputError as exc:
+        print(json.dumps({"ok": False, "error_code": exc.code, "message": str(exc)}))
+        raise SystemExit(2)
+
+    sql = notification_sql(payload)
+    if args.print_sql:
+        print(sql)
+        return
+    if args.db == PROD_DB:
+        verify_prod_db_name()
+    elif not args.rollback:
+        print(f"WARNING: writing to {args.db}; the app reads {PROD_DB}", file=sys.stderr)
+    if args.rollback:
+        sql = sql.rsplit("COMMIT;", 1)[0] + "ROLLBACK;\n"
+    result = psql_json(args.db, sql)
+    if not result or not result.get("ok"):
+        safe = result or {"ok": False, "error_code": "NOTIFICATION_CREATE_FAILED"}
+        safe.pop("push_token", None)
+        print(json.dumps(safe, ensure_ascii=False, indent=1, default=str))
+        raise SystemExit(2)
+
+    token = result.pop("push_token", None)
+    if args.rollback:
+        result["push_status"] = "skipped_rollback"
+    elif not token:
+        result["push_status"] = "not_configured"
+    else:
+        try:
+            send_expo_push(token, payload["title"], payload["body"])
+            result["push_status"] = "sent"
+        except Exception:
+            result["push_status"] = "failed"
+    print(json.dumps(result, ensure_ascii=False, indent=1, default=str))
+
+
 def upsert_sql(account_id: str, cycle_end: date, amount_due: Decimal, opt: dict, rollback: bool) -> str:
     cols = ["amount_due"] + OPTIONAL
     vals = [sql_lit(amount_due)] + [sql_lit(opt.get(c)) for c in OPTIONAL]
@@ -609,6 +747,13 @@ def main():
     b.add_argument("--rollback", action="store_true")
     b.add_argument("--print-sql", action="store_true")
     b.set_defaults(func=cmd_batch)
+
+    n = sub.add_parser("notify")
+    n.add_argument("--input", required=True, help="JSON payload path, or - for stdin")
+    n.add_argument("--db", default=PROD_DB)
+    n.add_argument("--rollback", action="store_true")
+    n.add_argument("--print-sql", action="store_true")
+    n.set_defaults(func=cmd_notify)
 
     t = sub.add_parser("self-test")
     t.set_defaults(func=cmd_self_test)
