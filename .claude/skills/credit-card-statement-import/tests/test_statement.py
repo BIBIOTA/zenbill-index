@@ -75,6 +75,11 @@ class BatchSQLTest(unittest.TestCase):
                      "INVALID_CYCLE_END", "MIXED_USERS"):
             self.assertIn(code, sql)
 
+    def test_casts_bigint_closing_day_before_date_addition(self):
+        entries = statement.validate_batch_payload({"entries": [entry()]})
+        sql = statement.batch_sql(entries, rollback=True)
+        self.assertIn("(a.closing_day - 1)::integer", sql)
+
 
 class BatchCLITest(unittest.TestCase):
     def test_print_sql_works_without_database(self):
@@ -105,6 +110,8 @@ class NotificationTest(unittest.TestCase):
         self.assertIn("'notifications'", sql)
         self.assertIn("ON CONFLICT (id) DO NOTHING", sql)
         self.assertIn(NOTIFICATION_ID, sql)
+        self.assertIn("effective AS", sql)
+        self.assertIn("FROM inserted i", sql)
 
     def test_notification_payload_rejects_unknown_secret_field(self):
         with self.assertRaises(statement.BatchInputError) as raised:

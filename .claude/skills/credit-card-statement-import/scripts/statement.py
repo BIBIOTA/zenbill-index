@@ -349,8 +349,8 @@ WITH input AS (
   SELECT i.*, a.id AS matched_account_id, a.user_id, a.type AS account_type,
          a.closing_day, s.source AS existing_source,
          (
-           i.cycle_end = date_trunc('month', i.cycle_end)::date + (a.closing_day - 1)
-           OR i.cycle_end = (date_trunc('month', i.cycle_end) - interval '1 month')::date + (a.closing_day - 1)
+           i.cycle_end = date_trunc('month', i.cycle_end)::date + (a.closing_day - 1)::integer
+           OR i.cycle_end = (date_trunc('month', i.cycle_end) - interval '1 month')::date + (a.closing_day - 1)::integer
          ) AS valid_cycle_end
     FROM input i
     LEFT JOIN accounts a ON a.id = i.account_id
@@ -471,26 +471,36 @@ WITH inserted AS (
     ('{notification_id}', '{user_id}', 'CREDIT_CARD_STATEMENT_IMPORTED',
      {title}, {body}, 'notifications', NULL, false, now())
   ON CONFLICT (id) DO NOTHING
-  RETURNING id
+  RETURNING id, user_id, type, title, body, resource_type
 ), current AS (
   SELECT n.id, n.user_id, n.type, n.title, n.body, n.resource_type,
          u.expo_push_token
     FROM notifications n
     LEFT JOIN users u ON u.id = n.user_id
    WHERE n.id = '{notification_id}'
+), effective AS (
+  SELECT i.id, i.user_id, i.type, i.title, i.body, i.resource_type,
+         u.expo_push_token
+    FROM inserted i
+    LEFT JOIN users u ON u.id = i.user_id
+  UNION ALL
+  SELECT c.id, c.user_id, c.type, c.title, c.body, c.resource_type,
+         c.expo_push_token
+    FROM current c
+   WHERE NOT EXISTS (SELECT 1 FROM inserted)
 )
 SELECT json_build_object(
   'ok', EXISTS (
-    SELECT 1 FROM current
+    SELECT 1 FROM effective
      WHERE user_id = '{user_id}'
        AND type = 'CREDIT_CARD_STATEMENT_IMPORTED'
        AND title = {title} AND body = {body}
        AND resource_type = 'notifications'
   ),
   'error_code', CASE
-    WHEN NOT EXISTS (SELECT 1 FROM current) THEN 'NOTIFICATION_CREATE_FAILED'
+    WHEN NOT EXISTS (SELECT 1 FROM effective) THEN 'NOTIFICATION_CREATE_FAILED'
     WHEN EXISTS (
-      SELECT 1 FROM current
+      SELECT 1 FROM effective
        WHERE user_id <> '{user_id}' OR type <> 'CREDIT_CARD_STATEMENT_IMPORTED'
           OR title <> {title} OR body <> {body} OR resource_type <> 'notifications'
     ) THEN 'NOTIFICATION_ID_CONFLICT'
@@ -498,7 +508,7 @@ SELECT json_build_object(
   END,
   'notification_id', '{notification_id}',
   'notification_created', EXISTS (SELECT 1 FROM inserted),
-  'push_token', (SELECT expo_push_token FROM current)
+  'push_token', (SELECT expo_push_token FROM effective)
 );
 COMMIT;
 """
