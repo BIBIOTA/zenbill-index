@@ -137,7 +137,22 @@ python3 $S estimate --account-id <id> --cycle-end <cycle_end>
 /Users/yuki/openclaw/state/zenbill-credit-card-statement-import.json
 ```
 
-`banks.json` 只放銀行識別、寄件者／主旨提示及 Keychain service name，不放密碼。`$U` 代表 `.claude/skills/credit-card-statement-import/scripts/unattended.py`，`$S` 同上。
+`banks.json` 只放銀行識別、精確寄件者、信用卡帳單主旨規則、帳戶名稱提示、密碼策略與生效月份，不放密碼或個資。`$U` 代表 `.claude/skills/credit-card-statement-import/scripts/unattended.py`，`$S` 同上。
+
+排程只支援單一持卡人，Keychain account `primary` 固定保存兩項：
+
+- `zenbill.statement.identity-number`：完整身分證字號。
+- `zenbill.statement.birth-date`：西元生日 `YYYYMMDD`。
+
+由使用者在本機 Terminal 透過 masked prompt 設定，`-w` 後面不得附值：
+
+```bash
+security add-generic-password -U -a primary -s zenbill.statement.identity-number -w
+security add-generic-password -U -a primary -s zenbill.statement.birth-date -w
+python3 $U credentials-check
+```
+
+`credentials-check` 只能回報 configured／valid 與安全錯誤碼，不得印出原值。舊的 `zenbill.credit-card-statement.<bank>` 項目不再讀取，也不會自動刪除；完成真實 rollback 驗證後才另行列出並取得刪除確認。
 
 ### 1. 找候選附件
 
@@ -154,13 +169,25 @@ python3 $S estimate --account-id <id> --cycle-end <cycle_end>
 
 ### 2. 安全解密與抽欄位
 
-Keychain 項目用目前 macOS 帳號及 `banks.json` 的 service。密碼由使用者在本機 masked prompt 預先配置；不要在 agent prompt 或命令參數中要求密碼。Extractor 以 `security` 讀密碼，透過 stdin 呼叫 `qpdf --password-file=-`，只把短暫解密副本交給 `pdftotext`：
+先以 `match-bank` 對精確寄件者與完整主旨做唯一匹配；零個或多個結果都停止。依 `banks.json` 的策略，執行時才從 `primary` profile 讀取必要資料並於記憶體推導密碼：
+
+| 策略 | 銀行 | 推導 |
+|---|---|---|
+| `identity_full_upper` | 中信、兆豐、國泰、富邦、永豐、玉山、聯邦、華南 | 完整身分證字號，英文大寫 |
+| `identity_suffix_2_birth_mmdd` | 台新 | 身分證後 2 碼＋生日 `MMDD`；只適用 2024-12 以後帳單 |
+| `identity_suffix_4_birth_mmdd` | 星展 | 身分證後 4 碼＋生日 `MMDD` |
+
+不得在解密失敗後輪試其他策略。Extractor 透過 stdin 呼叫 `qpdf --password-file=-`，只把短暫解密副本交給 `pdftotext`：
 
 ```bash
-python3 $U extract-text --bank "$BANK_ID" --input "$PDF_PATH"
+python3 $U extract-text --bank "$BANK_ID" --statement-month "$YYYY_MM" --input "$PDF_PATH"
 ```
 
-禁止改用 `pdftotext -upw`，因為密碼會出現在 process argv。`PASSWORD_NOT_CONFIGURED`、`PDF_DECRYPT_FAILED` 是 `retryable_error`；不要猜密碼。
+禁止改用 `pdftotext -upw`，因為密碼會出現在 process argv。下列錯誤只能記錄代碼，不得記錄 Keychain 值或推導密碼：
+
+- `IDENTITY_NOT_CONFIGURED`、`BIRTH_DATE_NOT_CONFIGURED`：`retryable_error`。
+- `PDF_PASSWORD_REJECTED`：`retryable_error`，可能是銀行改規則；不要猜密碼。
+- `IDENTITY_INVALID_FORMAT`、`BIRTH_DATE_INVALID_FORMAT`、`PASSWORD_RULE_UNSUPPORTED`：停止並要求人工修正。
 
 欄位抽取沿用 Step 3，但 unattended 模式多一條硬規則：`amount_due`、`statement_date`、幣別、卡片歸屬或欄位出處有任何歧義，標成 `permanent_error` 並停止，不自行推算。帳戶必須以卡號末碼／卡名／幣別唯一對應；零個或多個候選都停止。
 

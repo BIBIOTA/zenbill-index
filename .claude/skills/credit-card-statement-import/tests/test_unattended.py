@@ -400,10 +400,24 @@ class SkillContractTest(unittest.TestCase):
             "先標記 `imported`，再通知",
             "qpdf --password-file=-",
             "互動式 Workflow",
+            "zenbill.statement.identity-number",
+            "zenbill.statement.birth-date",
+            "account `primary`",
+            "identity_full_upper",
+            "identity_suffix_2_birth_mmdd",
+            "identity_suffix_4_birth_mmdd",
+            "--statement-month",
+            "IDENTITY_NOT_CONFIGURED",
+            "BIRTH_DATE_NOT_CONFIGURED",
+            "PDF_PASSWORD_REJECTED",
+            "zenbill.credit-card-statement.<bank>",
+            "不會自動刪除",
         ]
         for marker in required:
             with self.subTest(marker=marker):
                 self.assertIn(marker, skill)
+        self.assertNotIn("keychain_service", skill)
+        self.assertNotIn("Keychain service name", skill)
 
 
 if __name__ == "__main__":
