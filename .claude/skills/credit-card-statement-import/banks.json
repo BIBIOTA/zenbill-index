@@ -1,0 +1,32 @@
+{
+  "cathay": {
+    "display_name": "國泰世華",
+    "sender_domains": ["cathaybk.com.tw"],
+    "subject_keywords": ["信用卡", "電子帳單"],
+    "keychain_service": "zenbill.credit-card-statement.cathay"
+  },
+  "sinopac": {
+    "display_name": "永豐銀行",
+    "sender_domains": ["sinopac.com"],
+    "subject_keywords": ["信用卡", "電子帳單"],
+    "keychain_service": "zenbill.credit-card-statement.sinopac"
+  },
+  "taishin": {
+    "display_name": "台新銀行",
+    "sender_domains": ["taishinbank.com.tw"],
+    "subject_keywords": ["信用卡", "電子帳單"],
+    "keychain_service": "zenbill.credit-card-statement.taishin"
+  },
+  "ctbc": {
+    "display_name": "中國信託",
+    "sender_domains": ["ctbcbank.com"],
+    "subject_keywords": ["信用卡", "電子帳單"],
+    "keychain_service": "zenbill.credit-card-statement.ctbc"
+  },
+  "esun": {
+    "display_name": "玉山銀行",
+    "sender_domains": ["esunbank.com.tw"],
+    "subject_keywords": ["信用卡", "電子帳單"],
+    "keychain_service": "zenbill.credit-card-statement.esun"
+  }
+}
