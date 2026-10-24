@@ -267,6 +267,168 @@ def cmd_estimate(args):
 OPTIONAL = ["minimum_due", "due_date", "statement_date", "previous_balance",
             "payments_credited", "new_charges", "note"]
 
+BATCH_REQUIRED = {"account_id", "cycle_end", "amount_due"}
+BATCH_ALLOWED = BATCH_REQUIRED | set(OPTIONAL)
+BATCH_AMOUNT_FIELDS = {"amount_due", "minimum_due", "previous_balance",
+                       "payments_credited", "new_charges"}
+BATCH_DATE_FIELDS = {"cycle_end", "due_date", "statement_date"}
+
+
+class BatchInputError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _batch_error(code: str, message: str):
+    raise BatchInputError(code, message)
+
+
+def validate_batch_payload(payload):
+    if not isinstance(payload, dict) or set(payload) != {"entries"}:
+        _batch_error("INVALID_PAYLOAD", "payload must contain only an entries array")
+    raw_entries = payload["entries"]
+    if not isinstance(raw_entries, list) or not raw_entries:
+        _batch_error("INVALID_PAYLOAD", "entries must be a non-empty array")
+
+    entries = []
+    seen = set()
+    for index, raw in enumerate(raw_entries):
+        if not isinstance(raw, dict):
+            _batch_error("INVALID_ENTRY", f"entry {index} must be an object")
+        unknown = set(raw) - BATCH_ALLOWED
+        if unknown:
+            _batch_error("UNKNOWN_FIELD", f"entry {index} has unsupported fields: {', '.join(sorted(unknown))}")
+        missing = BATCH_REQUIRED - set(raw)
+        if missing:
+            _batch_error("MISSING_FIELD", f"entry {index} is missing: {', '.join(sorted(missing))}")
+
+        normalized = {}
+        try:
+            normalized["account_id"] = arg_uuid(str(raw["account_id"]))
+            for name in BATCH_DATE_FIELDS:
+                value = raw.get(name)
+                normalized[name] = arg_date(str(value)) if value is not None else None
+            for name in BATCH_AMOUNT_FIELDS:
+                value = raw.get(name)
+                normalized[name] = arg_amount(str(value)) if value is not None else None
+        except argparse.ArgumentTypeError as exc:
+            _batch_error("INVALID_FIELD", f"entry {index}: {exc}")
+
+        note = raw.get("note")
+        if note is not None and not isinstance(note, str):
+            _batch_error("INVALID_FIELD", f"entry {index}: note must be a string or null")
+        normalized["note"] = note
+
+        key = (normalized["account_id"], normalized["cycle_end"])
+        if key in seen:
+            _batch_error("DUPLICATE_ENTRY", f"entry {index} duplicates account_id and cycle_end")
+        seen.add(key)
+        entries.append(normalized)
+    return entries
+
+
+def _jsonable_entry(entry):
+    return {key: (value.isoformat() if isinstance(value, date) else str(value) if isinstance(value, Decimal) else value)
+            for key, value in entry.items()}
+
+
+def batch_sql(entries, rollback: bool) -> str:
+    payload = json.dumps([_jsonable_entry(entry) for entry in entries], ensure_ascii=False)
+    return f"""BEGIN;
+LOCK TABLE credit_card_statements IN SHARE ROW EXCLUSIVE MODE;
+WITH input AS (
+  SELECT * FROM jsonb_to_recordset({sql_lit(payload)}::jsonb) AS i(
+    account_id uuid, cycle_end date, amount_due numeric,
+    minimum_due numeric, due_date date, statement_date date,
+    previous_balance numeric, payments_credited numeric, new_charges numeric,
+    note text
+  )
+), checked AS (
+  SELECT i.*, a.id AS matched_account_id, a.user_id, a.type AS account_type,
+         a.closing_day, s.source AS existing_source,
+         (
+           i.cycle_end = date_trunc('month', i.cycle_end)::date + (a.closing_day - 1)
+           OR i.cycle_end = (date_trunc('month', i.cycle_end) - interval '1 month')::date + (a.closing_day - 1)
+         ) AS valid_cycle_end
+    FROM input i
+    LEFT JOIN accounts a ON a.id = i.account_id
+    LEFT JOIN credit_card_statements s
+      ON s.account_id = i.account_id AND s.cycle_end = i.cycle_end
+), problem AS (
+  SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM checked WHERE matched_account_id IS NULL) THEN 'ACCOUNT_NOT_FOUND'
+    WHEN EXISTS (SELECT 1 FROM checked WHERE account_type <> 'CREDIT') THEN 'ACCOUNT_NOT_CREDIT'
+    WHEN EXISTS (SELECT 1 FROM checked WHERE closing_day IS NULL) THEN 'CLOSING_DAY_MISSING'
+    WHEN EXISTS (SELECT 1 FROM checked WHERE NOT COALESCE(valid_cycle_end, false)) THEN 'INVALID_CYCLE_END'
+    WHEN (SELECT COUNT(DISTINCT user_id) FROM checked) <> 1 THEN 'MIXED_USERS'
+    WHEN EXISTS (SELECT 1 FROM checked WHERE existing_source = 'manual') THEN 'MANUAL_CONFLICT'
+    ELSE NULL
+  END AS code
+), up AS (
+  INSERT INTO credit_card_statements
+    (id, user_id, account_id, cycle_end, amount_due, minimum_due, due_date,
+     statement_date, previous_balance, payments_credited, new_charges, note,
+     source, created_at, updated_at)
+  SELECT gen_random_uuid(), c.user_id, c.account_id, c.cycle_end, c.amount_due,
+         c.minimum_due, c.due_date, c.statement_date, c.previous_balance,
+         c.payments_credited, c.new_charges, c.note, 'skill', now(), now()
+    FROM checked c CROSS JOIN problem p
+   WHERE p.code IS NULL
+  ON CONFLICT (account_id, cycle_end) DO UPDATE SET
+    amount_due = EXCLUDED.amount_due,
+    minimum_due = EXCLUDED.minimum_due,
+    due_date = EXCLUDED.due_date,
+    statement_date = EXCLUDED.statement_date,
+    previous_balance = EXCLUDED.previous_balance,
+    payments_credited = EXCLUDED.payments_credited,
+    new_charges = EXCLUDED.new_charges,
+    note = EXCLUDED.note,
+    source = 'skill', updated_at = now()
+  RETURNING *
+)
+SELECT json_build_object(
+  'ok', p.code IS NULL,
+  'error_code', p.code,
+  'rows', COALESCE((SELECT json_agg(up ORDER BY account_id, cycle_end) FROM up), '[]'::json),
+  'rolled_back', {str(rollback).lower()}
+)
+FROM problem p;
+{"ROLLBACK" if rollback else "COMMIT"};
+"""
+
+
+def cmd_batch(args):
+    try:
+        if args.input == "-":
+            payload = json.load(sys.stdin)
+        else:
+            with open(args.input, encoding="utf-8") as source:
+                payload = json.load(source)
+        entries = validate_batch_payload(payload)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(json.dumps({"ok": False, "error_code": "INVALID_JSON", "message": str(exc)}))
+        raise SystemExit(2)
+    except BatchInputError as exc:
+        print(json.dumps({"ok": False, "error_code": exc.code, "message": str(exc)}))
+        raise SystemExit(2)
+
+    sql = batch_sql(entries, args.rollback)
+    if args.print_sql:
+        print(sql)
+        return
+    if args.db == PROD_DB:
+        verify_prod_db_name()
+    elif not args.rollback:
+        print(f"WARNING: writing to {args.db}; the app reads {PROD_DB}", file=sys.stderr)
+    if not table_exists(args.db):
+        print(json.dumps({"ok": False, "error_code": "STATEMENTS_TABLE_MISSING"}))
+        raise SystemExit(2)
+    result = psql_json(args.db, sql)
+    print(json.dumps(result, ensure_ascii=False, indent=1, default=str))
+    if not result or not result.get("ok"):
+        raise SystemExit(2)
+
 
 def upsert_sql(account_id: str, cycle_end: date, amount_due: Decimal, opt: dict, rollback: bool) -> str:
     cols = ["amount_due"] + OPTIONAL
@@ -440,6 +602,13 @@ def main():
     m.add_argument("--total", type=arg_amount, required=True)
     m.add_argument("--part", type=arg_part, action="append", required=True)
     m.set_defaults(func=cmd_combined)
+
+    b = sub.add_parser("batch")
+    b.add_argument("--input", required=True, help="JSON payload path, or - for stdin")
+    b.add_argument("--db", default=PROD_DB)
+    b.add_argument("--rollback", action="store_true")
+    b.add_argument("--print-sql", action="store_true")
+    b.set_defaults(func=cmd_batch)
 
     t = sub.add_parser("self-test")
     t.set_defaults(func=cmd_self_test)
