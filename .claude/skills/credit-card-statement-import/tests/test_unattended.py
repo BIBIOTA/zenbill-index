@@ -26,6 +26,79 @@ class SchedulingTest(unittest.TestCase):
         self.assertEqual(unattended.attachment_key("m:1", "a/2"), "m%3A1:a%2F2")
 
 
+class CredentialValidationTest(unittest.TestCase):
+    def test_identity_is_uppercased_and_checksum_validated(self):
+        self.assertEqual(
+            unattended.normalize_identity_number("a123456789"),
+            "A123456789",
+        )
+
+    def test_invalid_identity_uses_safe_error(self):
+        rejected = "A123456788"
+        with self.assertRaises(unattended.UnattendedError) as raised:
+            unattended.normalize_identity_number(rejected)
+        self.assertEqual(raised.exception.code, "IDENTITY_INVALID_FORMAT")
+        self.assertNotIn(rejected, str(raised.exception))
+
+    def test_birth_date_must_be_real_yyyymmdd(self):
+        rejected = "20260229"
+        with self.assertRaises(unattended.UnattendedError) as raised:
+            unattended.normalize_birth_date(rejected)
+        self.assertEqual(raised.exception.code, "BIRTH_DATE_INVALID_FORMAT")
+        self.assertNotIn(rejected, str(raised.exception))
+
+    def test_full_identity_strategy_reads_only_identity(self):
+        reader = mock.Mock(return_value="a123456789")
+        password = unattended.derive_pdf_password(
+            {"password_strategy": "identity_full_upper"},
+            "2026-10",
+            reader,
+        )
+        self.assertEqual(password, "A123456789")
+        reader.assert_called_once_with(unattended.IDENTITY_SERVICE)
+
+    def test_suffix_strategies_derive_expected_password(self):
+        secrets = {
+            unattended.IDENTITY_SERVICE: "A123456789",
+            unattended.BIRTH_DATE_SERVICE: "19900203",
+        }
+        cases = {
+            "identity_suffix_2_birth_mmdd": "890203",
+            "identity_suffix_4_birth_mmdd": "67890203",
+        }
+        for strategy, expected in cases.items():
+            with self.subTest(strategy=strategy):
+                self.assertEqual(
+                    unattended.derive_pdf_password(
+                        {"password_strategy": strategy},
+                        "2026-10",
+                        secrets.__getitem__,
+                    ),
+                    expected,
+                )
+
+    def test_strategy_before_effective_month_is_unsupported(self):
+        with self.assertRaises(unattended.UnattendedError) as raised:
+            unattended.derive_pdf_password(
+                {
+                    "password_strategy": "identity_suffix_2_birth_mmdd",
+                    "effective_from": "2024-12",
+                },
+                "2024-11",
+                mock.Mock(),
+            )
+        self.assertEqual(raised.exception.code, "PASSWORD_RULE_UNSUPPORTED")
+
+    def test_unknown_strategy_is_unsupported(self):
+        with self.assertRaises(unattended.UnattendedError) as raised:
+            unattended.derive_pdf_password(
+                {"password_strategy": "try_everything"},
+                "2026-10",
+                mock.Mock(),
+            )
+        self.assertEqual(raised.exception.code, "PASSWORD_RULE_UNSUPPORTED")
+
+
 class StateTest(unittest.TestCase):
     def test_imported_with_failed_notification_retries_only_notification(self):
         record = {"status": "imported", "notification_status": "failed"}

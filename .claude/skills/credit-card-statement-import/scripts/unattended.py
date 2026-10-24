@@ -5,6 +5,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,12 +28,82 @@ STATE_RECORD_FIELDS = {
     "notification_id", "last_error_notified_date",
 }
 SENSITIVE_KEY_PARTS = ("password", "secret", "pdf_text", "statement_text")
+PRIMARY_KEYCHAIN_ACCOUNT = "primary"
+IDENTITY_SERVICE = "zenbill.statement.identity-number"
+BIRTH_DATE_SERVICE = "zenbill.statement.birth-date"
+PASSWORD_STRATEGIES = {
+    "identity_full_upper",
+    "identity_suffix_2_birth_mmdd",
+    "identity_suffix_4_birth_mmdd",
+}
+TAIWAN_ID_LETTER_CODES = {
+    "A": 10, "B": 11, "C": 12, "D": 13, "E": 14, "F": 15,
+    "G": 16, "H": 17, "I": 34, "J": 18, "K": 19, "L": 20,
+    "M": 21, "N": 22, "O": 35, "P": 23, "Q": 24, "R": 25,
+    "S": 26, "T": 27, "U": 28, "V": 29, "W": 32, "X": 30,
+    "Y": 31, "Z": 33,
+}
 
 
 class UnattendedError(RuntimeError):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+
+
+def normalize_identity_number(value):
+    normalized = str(value).strip().upper()
+    if not re.fullmatch(r"[A-Z][12][0-9]{8}", normalized):
+        raise UnattendedError("IDENTITY_INVALID_FORMAT", "identity number is invalid")
+    letter_code = TAIWAN_ID_LETTER_CODES[normalized[0]]
+    digits = [int(character) for character in normalized[1:]]
+    checksum = letter_code // 10 + (letter_code % 10) * 9
+    checksum += sum(digit * weight for digit, weight in zip(digits, range(8, 0, -1)))
+    checksum += digits[-1]
+    if checksum % 10 != 0:
+        raise UnattendedError("IDENTITY_INVALID_FORMAT", "identity number is invalid")
+    return normalized
+
+
+def normalize_birth_date(value):
+    normalized = str(value).strip()
+    try:
+        parsed = datetime.strptime(normalized, "%Y%m%d")
+    except ValueError:
+        raise UnattendedError("BIRTH_DATE_INVALID_FORMAT", "birth date is invalid") from None
+    if parsed.strftime("%Y%m%d") != normalized:
+        raise UnattendedError("BIRTH_DATE_INVALID_FORMAT", "birth date is invalid")
+    return normalized
+
+
+def _validate_statement_month(value):
+    try:
+        parsed = datetime.strptime(value, "%Y-%m")
+    except (TypeError, ValueError):
+        raise UnattendedError("PASSWORD_RULE_UNSUPPORTED", "statement month is invalid") from None
+    if parsed.strftime("%Y-%m") != value:
+        raise UnattendedError("PASSWORD_RULE_UNSUPPORTED", "statement month is invalid")
+    return value
+
+
+def derive_pdf_password(bank, statement_month, secret_reader):
+    strategy = bank.get("password_strategy")
+    if strategy not in PASSWORD_STRATEGIES:
+        raise UnattendedError("PASSWORD_RULE_UNSUPPORTED", "bank password rule is unsupported")
+    month = _validate_statement_month(statement_month)
+    effective_from = bank.get("effective_from")
+    if effective_from is not None:
+        effective = _validate_statement_month(effective_from)
+        if month < effective:
+            raise UnattendedError("PASSWORD_RULE_UNSUPPORTED", "bank password rule is unsupported")
+
+    identity = normalize_identity_number(secret_reader(IDENTITY_SERVICE))
+    if strategy == "identity_full_upper":
+        return identity
+
+    birth_date = normalize_birth_date(secret_reader(BIRTH_DATE_SERVICE))
+    suffix_length = 2 if strategy == "identity_suffix_2_birth_mmdd" else 4
+    return identity[-suffix_length:] + birth_date[4:]
 
 
 def gmail_window(today):
