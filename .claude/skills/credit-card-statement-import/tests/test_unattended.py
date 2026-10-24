@@ -60,6 +60,13 @@ class StateTest(unittest.TestCase):
         self.assertTrue(unattended.should_notify_error(
             {"last_error_notified_date": "2026-10-23"}, date(2026, 10, 24)))
 
+    def test_ensure_state_creates_empty_versioned_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            unattended.ensure_state(path)
+            stored = json.loads(path.read_text())
+        self.assertEqual(stored, {"version": 1, "attachments": {}})
+
 
 class SummaryTest(unittest.TestCase):
     def test_multiple_cards_are_compact(self):

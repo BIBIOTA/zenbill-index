@@ -104,18 +104,8 @@ def _validate_record(record):
         raise UnattendedError("STATE_INVALID", "record has an invalid notification status")
 
 
-def update_state(path, key, record):
+def _write_state(path, state):
     path = Path(path)
-    _validate_record(record)
-    state = load_state(path)
-    now = datetime.now(timezone.utc).isoformat()
-    previous = state["attachments"].get(key, {})
-    saved = dict(previous)
-    saved.update(record)
-    saved.setdefault("first_seen_at", now)
-    saved["last_attempt_at"] = now
-    state["attachments"][key] = saved
-
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
@@ -132,6 +122,28 @@ def update_state(path, key, record):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def ensure_state(path):
+    path = Path(path)
+    state = load_state(path)
+    if not path.exists():
+        _write_state(path, state)
+    return state
+
+
+def update_state(path, key, record):
+    path = Path(path)
+    _validate_record(record)
+    state = load_state(path)
+    now = datetime.now(timezone.utc).isoformat()
+    previous = state["attachments"].get(key, {})
+    saved = dict(previous)
+    saved.update(record)
+    saved.setdefault("first_seen_at", now)
+    saved["last_attempt_at"] = now
+    state["attachments"][key] = saved
+    _write_state(path, state)
     return saved
 
 
@@ -215,7 +227,7 @@ def cmd_key(args):
 
 def cmd_state_action(args):
     key = attachment_key(args.message_id, args.attachment_id)
-    record = load_state(args.state_file)["attachments"].get(key)
+    record = ensure_state(args.state_file)["attachments"].get(key)
     print(json.dumps({"key": key, "action": next_action(record), "record": record}, ensure_ascii=False))
 
 
