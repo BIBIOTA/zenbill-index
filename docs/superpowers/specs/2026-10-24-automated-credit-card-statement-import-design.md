@@ -10,7 +10,7 @@
 
 - 採用 OpenClaw agent 排程編排，重用 ZenBill repo 既有 `credit-card-statement-import` skill 與 `statement.py`。
 - 每天 09:30 執行，時區固定為 `Asia/Taipei`。
-- 採全自動模式；銀行 PDF 密碼只存於 OpenClaw Secret Store。
+- 採全自動模式；銀行 PDF 密碼只存於 macOS Keychain。OpenClaw Secret Store 目前無法把值安全交給本機 PDF decoder，因此不適用於此用途。
 - 同帳戶、同帳期若已有 `source=manual` 的帳單，不覆蓋，改為通知使用者處理。
 - 整合帳單必須整批通過驗證並原子寫入；任何一張卡失敗時整批不寫入。
 - 匯入成功後建立 ZenBill APP 通知並 best-effort 發送 Expo push。
@@ -35,12 +35,12 @@ skill 內新增不含敏感值的銀行設定，為每家支援銀行定義：
 
 - 穩定的銀行識別碼
 - Gmail 查詢條件（寄件者網域與信用卡帳單主旨關鍵字）
-- Secret Store 名稱，例如 `ZENBILL_STATEMENT_PASSWORD_CATHAY`
+- macOS Keychain service name，例如 `zenbill.credit-card-statement.cathay`
 - 對應 ZenBill 帳戶名稱關鍵字；最終仍以 PDF 中的卡號末碼、卡名及幣別確認
 
-密碼值不得寫入 repo、狀態檔、prompt、命令輸出或 log。解密時由 Gateway host 將 Secret 以環境變數注入單次命令，命令只能引用變數名稱，不得展開或印出值。下載的加密 PDF 放在每次執行的暫存目錄，結束時移至垃圾桶或安全清除；不保存解密後 PDF。
+密碼值不得寫入 repo、狀態檔、prompt、命令輸出、log 或 process argv。解密 helper 從 Keychain 讀入記憶體，以 stdin 傳給 `qpdf --password-file=-`，產生只存在 run-scoped 暫存目錄的解密副本，再交給 `pdftotext`；finally 必須刪除整個目錄。下載的加密 PDF 同樣只放在該暫存目錄。
 
-若某家銀行所需 Secret 尚未設定，該附件不匯入，記為可重試錯誤並通知使用者補設定；不得猜測密碼。
+若某家銀行所需 Keychain 項目尚未設定，該附件不匯入，記為可重試錯誤並通知使用者補設定；不得猜測密碼。Keychain 值只能由使用者在本機 masked prompt 輸入，不接受 chat 明文。
 
 ### 3. Gmail 掃描與處理狀態
 
@@ -62,7 +62,7 @@ skill 內新增不含敏感值的銀行設定，為每家支援銀行定義：
 
 1. 搜尋本月候選信件並列出 PDF 附件。
 2. 排除狀態為 `imported`、`manual_conflict` 或 `permanent_error` 的附件。
-3. 依寄件者與主旨選銀行設定，讀信件內密碼規則作為稽核依據，再用對應 Secret 解密。
+3. 依寄件者與主旨選銀行設定，讀信件內密碼規則作為稽核依據，再用對應 Keychain 項目解密。
 4. 確認 PDF 為信用卡帳單，並抽出 `amount_due`、`minimum_due`、`due_date`、`statement_date`、`previous_balance`、`payments_credited`、`new_charges`；找不到的選填欄位存 `null`，不得推算。
 5. 依卡號末碼、卡名與幣別對應唯一 ZenBill CREDIT account。對應為零個或多個時停止，不寫入。
 6. 以既有 cycle 規則將銀行結帳日對應到 `cycle_end`。`gap_days > 7`、缺少結帳日或帳期不明時停止，不寫入。
@@ -106,7 +106,7 @@ DB notification 建立失敗視為匯入後異常：帳單資料不回滾，附�
 ### 可重試
 
 - Gmail、Docker、DB 或 Expo 的暫時性連線問題
-- 尚未設定對應 Secret
+- 尚未設定對應 Keychain 項目
 - PDF 解密失敗（可能是使用者更新 Secret 後即可恢復）
 
 ### 需人工處理，不自動重試
@@ -145,7 +145,7 @@ DB notification 建立失敗視為匯入後異常：帳單資料不回滾，附�
 ### 排程驗證
 
 - 先以 `--rollback` 手動 force-run automation。
-- 驗證 Gmail 候選、Secret 注入、解析、狀態檔與通知內容。
+- 驗證 Gmail 候選、Keychain 解密、解析、狀態檔與通知內容。
 - 使用測試通知確認 ZenBill 通知中心與實機 push。
 - 驗證「無新帳單」不產生通知。
 - 通過後才啟用每日 09:30 正式排程。
@@ -156,7 +156,7 @@ DB notification 建立失敗視為匯入後異常：帳單資料不回滾，附�
 - 同一附件連續執行兩次只產生一份帳單結果與一筆成功通知。
 - 手動帳單永不被自動覆蓋。
 - 整合帳單不會出現部分寫入。
-- 所有密碼只存在 OpenClaw Secret Store，repo、狀態檔與 logs 均無明文。
+- 所有密碼只存在 macOS Keychain，repo、狀態檔、logs 與 process argv 均無明文。
 - 成功匯入可在 ZenBill APP 通知中心看到，且有 push token 時會嘗試發送 Expo push。
 - 任何歧義或驗證失敗都不寫入帳單，並提供不含敏感資料的可處理原因。
 

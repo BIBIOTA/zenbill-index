@@ -11,7 +11,7 @@ description: Use when saving a bank credit-card statement's totals (本期應繳
 
 所有 DB 操作走 `scripts/statement.py`（`--help` 看參數）。下文的 `$S` = `.claude/skills/credit-card-statement-import/scripts/statement.py`。預設 DB 是 `zenbill_prod`。
 
-## Workflow
+## 互動式 Workflow
 
 ```
 1. 確認範圍：月份 + 一張卡，或「這個月所有有電子帳單的卡」
@@ -39,7 +39,7 @@ python3 $S accounts --name 永豐  # 關鍵字過濾
 
 ### Step 2 — 取得帳單文字
 
-照 `.claude/skills/credit-card-statement-reconcile/fetch-statement.md` 的 A–D 做。重點：先確認是**信用卡帳單**而不是銀行帳單；密碼規則從信件讀出來、**向使用者要密碼，絕不猜**；密碼只出現在當次 `pdftotext` 指令裡，不寫進任何檔案或 log。
+照 `.claude/skills/credit-card-statement-reconcile/fetch-statement.md` 的 A–D 做。重點：先確認是**信用卡帳單**而不是銀行帳單；密碼規則從信件讀出來、**向使用者要密碼，絕不猜**。密碼要由使用者在本機 masked prompt 存入 Keychain，再用下方 unattended extractor；不得放進 chat、repo、log、狀態檔或 process argv。
 
 ### Step 3 — 抽欄位
 
@@ -69,7 +69,7 @@ python3 $S accounts --name 永豐  # 關鍵字過濾
 
   分卡金額要**跟著 ZenBill 的記法走**，不是照抄銀行的逐卡小計。銀行一筆繳款沖整份帳單，ZenBill 卻逐卡算結轉與已繳；兩邊歸屬不同，App 上就會出現某張卡「剩餘 X」、另一張「溢繳 X」：
 
-  - **回饋／點數折抵記在別張卡**（如永豐豐點折抵銀行記在幣倍卡 3703、ZenBill 記在 Sports）：從銀行那張卡的小計移到 ZenBill 記帳的那張卡。先查兩張卡在週期內的 `INCOME`（備註常寫「信用卡回饋」「記於 X 卡」）。
+  - **回饋／點數折抵記在別張卡**（如永豐豐點折抵銀行記在幣倍卡 0402、ZenBill 記在 Sports）：從銀行那張卡的小計移到 ZenBill 記帳的那張卡。先查兩張卡在週期內的 `INCOME`（備註常寫「信用卡回饋」「記於 X 卡」）。
   - **銀行層級的上期未繳／溢繳**：放在 ZenBill 上期**實際少繳／多繳**的那張卡，也就是前一期帳單應繳 − 前一期繳款期間轉入該卡的 TRANSFER 不為 0 的那張。
   - `new_charges` 照存銀行的逐卡小計；`note` 寫出帳單小計與移動的原因，例如「帳單此卡小計 8,309；分卡依 ZenBill 記法：豐點／JCB 回饋記於 Sports」。
   - 確認方式：同一家銀行各卡的 ZenBill 預估加總應等於帳單總額。分完後逐卡跑 Step 7，各卡 `diff` 應為 0；只剩真正漏記／記錯的卡有差額。
@@ -128,3 +128,87 @@ python3 $S estimate --account-id <id> --cycle-end <cycle_end>
 ### Step 8 — 收尾
 
 還有下一封帳單就回到 Step 2。全部做完後：刪掉 scratchpad 裡下載的 PDF，列一張總表（帳戶、`cycle_end`、`amount_due`、`diff`），標出建議對帳的卡。
+
+## Unattended Workflow
+
+只有排程／明確要求全自動時使用本節；一般對話仍走上方**互動式 Workflow**，逐列取得確認。排程狀態固定放在：
+
+```text
+/Users/yuki/openclaw/state/zenbill-credit-card-statement-import.json
+```
+
+`banks.json` 只放銀行識別、寄件者／主旨提示及 Keychain service name，不放密碼。`$U` 代表 `.claude/skills/credit-card-statement-import/scripts/unattended.py`，`$S` 同上。
+
+### 1. 找候選附件
+
+1. 執行 `python3 $U window` 取得本月 `[after, before)`；以 Gmail 搜尋日期範圍、`has:attachment filename:pdf`，再用 `banks.json` 的提示縮小範圍。
+2. 必須讀寄件者、主旨與內文，確認是信用卡電子帳單；寄件者提示只能篩選，不能取代內容確認。
+3. 每個 PDF 以 Gmail `message_id + attachment_id` 識別：
+
+   ```bash
+   python3 $U state-action --state-file /Users/yuki/openclaw/state/zenbill-credit-card-statement-import.json \
+     --message-id "$MESSAGE_ID" --attachment-id "$ATTACHMENT_ID"
+   ```
+
+   `skip` 不處理；`notify` 只重試通知；`import` 才下載附件。下載到 `mktemp -d`，`finally`/trap 必須刪除整個暫存目錄。
+
+### 2. 安全解密與抽欄位
+
+Keychain 項目用目前 macOS 帳號及 `banks.json` 的 service。密碼由使用者在本機 masked prompt 預先配置；不要在 agent prompt 或命令參數中要求密碼。Extractor 以 `security` 讀密碼，透過 stdin 呼叫 `qpdf --password-file=-`，只把短暫解密副本交給 `pdftotext`：
+
+```bash
+python3 $U extract-text --bank "$BANK_ID" --input "$PDF_PATH"
+```
+
+禁止改用 `pdftotext -upw`，因為密碼會出現在 process argv。`PASSWORD_NOT_CONFIGURED`、`PDF_DECRYPT_FAILED` 是 `retryable_error`；不要猜密碼。
+
+欄位抽取沿用 Step 3，但 unattended 模式多一條硬規則：`amount_due`、`statement_date`、幣別、卡片歸屬或欄位出處有任何歧義，標成 `permanent_error` 並停止，不自行推算。帳戶必須以卡號末碼／卡名／幣別唯一對應；零個或多個候選都停止。
+
+### 3. 帳期與整合帳單安全檢查
+
+- 對每列執行 `cycle`；`needs_confirmation: true` 或沒有結帳日就標成 `permanent_error`。
+- 多幣別各自對到相同幣別帳戶，不換匯。
+- 整合帳單先執行 `combined`；差額不為零或差額歸屬需判斷就整份 `permanent_error`，不得沿用互動模式的人工差額決策。
+- 一封 PDF 的所有列放入同一份 batch JSON；JSON 不得含密碼、完整卡號或帳單全文。
+
+### 4. 原子寫入與狀態順序
+
+首次部署／force-run 使用：
+
+```bash
+python3 $S batch --input "$BATCH_JSON" --rollback
+```
+
+正式排程使用：
+
+```bash
+python3 $S batch --input "$BATCH_JSON"
+```
+
+`batch` 會在同一 DB transaction 重新檢查所有列。任一既有 `source=manual` 時整批回傳 `MANUAL_CONFLICT`、零寫入，附件標成 `manual_conflict`；帳戶、帳期、使用者或任一列不合法也整批零寫入。禁止改用多次 `upsert` 取代 batch。
+
+DB commit 成功後，**先標記 `imported`，再通知**：保存 statement id/account id/cycle end、`notification_status=pending` 與固定的 notification UUID。這個順序確保通知失敗時下一輪只跑 `notify`，不會重複寫帳單。
+
+狀態更新用 `state-mark`，record JSON 只允許工具定義的安全欄位：
+
+```bash
+python3 $U state-mark --state-file /Users/yuki/openclaw/state/zenbill-credit-card-statement-import.json \
+  --message-id "$MESSAGE_ID" --attachment-id "$ATTACHMENT_ID" --record "$RECORD_JSON"
+```
+
+### 5. ZenBill 通知
+
+同一輪所有成功列先用 `summary` 合併成一則「信用卡帳單已更新」，再以狀態中固定 UUID 呼叫：
+
+```bash
+python3 $S notify --input "$NOTIFICATION_JSON"
+```
+
+`notify` 以 notification UUID 冪等建立 `CREDIT_CARD_STATEMENT_IMPORTED`，`resource_type=notifications`，再 best-effort 發 Expo push。`push_status=failed` 時記 `notification_status=failed`；下次只重跑相同 UUID 的通知。`sent` 或 `not_configured` 視為通知中心已完成，記 `notification_status=sent`。
+
+### 6. 錯誤與安靜規則
+
+- `retryable_error` 下一輪重試；相同錯誤一天最多提醒一次。
+- `manual_conflict`、`permanent_error` 不自動重試，除非附件 key 改變或使用者明確重設狀態。
+- 沒有新附件時保持安靜，不建立通知。
+- 錯誤可含銀行、主旨、附件 key 與安全錯誤碼；不得含密碼、完整身分證字號、完整卡號或帳單全文。

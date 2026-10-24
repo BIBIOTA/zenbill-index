@@ -93,5 +93,22 @@ class ExtractionTest(unittest.TestCase):
         self.assertNotIn("bank-secret", repr(run.call_args_list[2]))
 
 
+class SkillContractTest(unittest.TestCase):
+    def test_unattended_workflow_preserves_safety_invariants(self):
+        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        required = [
+            "## Unattended Workflow",
+            "/Users/yuki/openclaw/state/zenbill-credit-card-statement-import.json",
+            "source=manual",
+            "batch --input",
+            "先標記 `imported`，再通知",
+            "qpdf --password-file=-",
+            "互動式 Workflow",
+        ]
+        for marker in required:
+            with self.subTest(marker=marker):
+                self.assertIn(marker, skill)
+
+
 if __name__ == "__main__":
     unittest.main()
