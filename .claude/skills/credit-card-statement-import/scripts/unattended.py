@@ -12,6 +12,7 @@ import sys
 import tempfile
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
+from email.utils import parseaddr
 from pathlib import Path
 from urllib.parse import quote
 
@@ -35,6 +36,14 @@ PASSWORD_STRATEGIES = {
     "identity_full_upper",
     "identity_suffix_2_birth_mmdd",
     "identity_suffix_4_birth_mmdd",
+}
+BANK_CONFIG_FIELDS = {
+    "display_name",
+    "sender_addresses",
+    "subject_patterns",
+    "password_strategy",
+    "effective_from",
+    "account_name_patterns",
 }
 TAIWAN_ID_LETTER_CODES = {
     "A": 10, "B": 11, "C": 12, "D": 13, "E": 14, "F": 15,
@@ -237,7 +246,72 @@ def load_banks(path=BANKS_PATH):
         raise UnattendedError("BANK_CONFIG_INVALID", f"cannot read bank config: {exc}")
     if not isinstance(data, dict) or not data:
         raise UnattendedError("BANK_CONFIG_INVALID", "bank config must be a non-empty object")
+    validate_bank_config(data)
     return data
+
+
+def validate_bank_config(banks):
+    if not isinstance(banks, dict) or not banks:
+        raise UnattendedError("BANK_CONFIG_INVALID", "bank config must be a non-empty object")
+    for bank_id, bank in banks.items():
+        if not isinstance(bank_id, str) or not re.fullmatch(r"[a-z0-9]+", bank_id):
+            raise UnattendedError("BANK_CONFIG_INVALID", "bank id is invalid")
+        if not isinstance(bank, dict) or set(bank) != BANK_CONFIG_FIELDS:
+            raise UnattendedError("BANK_CONFIG_INVALID", f"bank config fields are invalid: {bank_id}")
+        if not isinstance(bank["display_name"], str) or not bank["display_name"].strip():
+            raise UnattendedError("BANK_CONFIG_INVALID", f"bank display name is invalid: {bank_id}")
+        for field in ("sender_addresses", "subject_patterns", "account_name_patterns"):
+            values = bank[field]
+            if not isinstance(values, list) or not values or not all(
+                    isinstance(value, str) and value for value in values):
+                raise UnattendedError("BANK_CONFIG_INVALID", f"bank {field} is invalid: {bank_id}")
+        if any(address != address.lower() for address in bank["sender_addresses"]):
+            raise UnattendedError("BANK_CONFIG_INVALID", f"bank sender address is invalid: {bank_id}")
+        if bank["password_strategy"] not in PASSWORD_STRATEGIES:
+            raise UnattendedError("BANK_CONFIG_INVALID", f"bank password strategy is invalid: {bank_id}")
+        if bank["effective_from"] is not None:
+            _validate_statement_month(bank["effective_from"])
+        try:
+            for pattern in bank["subject_patterns"]:
+                if not pattern.startswith("^") or not pattern.endswith("$"):
+                    raise re.error("subject pattern must be anchored")
+                re.compile(pattern)
+            for pattern in bank["account_name_patterns"]:
+                re.compile(pattern)
+        except re.error:
+            raise UnattendedError("BANK_CONFIG_INVALID", f"bank regex is invalid: {bank_id}") from None
+
+
+def _unique_bank_match(matches):
+    if not matches:
+        raise UnattendedError("BANK_NOT_SUPPORTED", "no supported bank matched")
+    if len(matches) != 1:
+        raise UnattendedError("BANK_MATCH_AMBIGUOUS", "multiple supported banks matched")
+    return matches[0]
+
+
+def match_bank(sender, subject, banks=None):
+    banks = load_banks() if banks is None else banks
+    validate_bank_config(banks)
+    address = parseaddr(sender)[1].lower()
+    matches = []
+    for bank_id, bank in banks.items():
+        if address not in bank["sender_addresses"]:
+            continue
+        if any(re.fullmatch(pattern, subject) for pattern in bank["subject_patterns"]):
+            matches.append(bank_id)
+    return _unique_bank_match(matches)
+
+
+def match_account_bank(account_name, banks=None):
+    banks = load_banks() if banks is None else banks
+    validate_bank_config(banks)
+    matches = [
+        bank_id
+        for bank_id, bank in banks.items()
+        if any(re.search(pattern, account_name) for pattern in bank["account_name_patterns"])
+    ]
+    return _unique_bank_match(matches)
 
 
 def _required_program(name):
@@ -296,6 +370,10 @@ def cmd_key(args):
     print(json.dumps({"key": attachment_key(args.message_id, args.attachment_id)}))
 
 
+def cmd_match_bank(args):
+    print(json.dumps({"bank": match_bank(args.sender, args.subject)}))
+
+
 def cmd_state_action(args):
     key = attachment_key(args.message_id, args.attachment_id)
     record = ensure_state(args.state_file)["attachments"].get(key)
@@ -337,6 +415,11 @@ def main():
     key.add_argument("--message-id", required=True)
     key.add_argument("--attachment-id", required=True)
     key.set_defaults(func=cmd_key)
+
+    bank_match = sub.add_parser("match-bank")
+    bank_match.add_argument("--sender", required=True)
+    bank_match.add_argument("--subject", required=True)
+    bank_match.set_defaults(func=cmd_match_bank)
 
     for name, handler in (("state-action", cmd_state_action), ("state-mark", cmd_state_mark)):
         state = sub.add_parser(name)

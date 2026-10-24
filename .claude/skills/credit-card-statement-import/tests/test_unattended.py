@@ -1,7 +1,9 @@
 import importlib.util
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import date
 from pathlib import Path
 from unittest import mock
@@ -97,6 +99,110 @@ class CredentialValidationTest(unittest.TestCase):
                 mock.Mock(),
             )
         self.assertEqual(raised.exception.code, "PASSWORD_RULE_UNSUPPORTED")
+
+
+class BankConfigTest(unittest.TestCase):
+    EXPECTED_BANK_IDS = {
+        "ctbc", "mega", "taishin", "cathay", "fubon",
+        "dbs", "sinopac", "esun", "ubot", "hncb",
+    }
+
+    HEADER_CASES = [
+        ("ebill@estats.ctbcbank.com", "中國信託銀行電子對帳單 11510", "ctbc"),
+        ("billhunter@billhunter.megabank.com.tw", "兆豐銀行_信用卡對帳單115年7月24日", "mega"),
+        ("webmaster@bhurecv.taishinbank.com.tw", "台新信用卡電子帳單 2026年10月", "taishin"),
+        ("service@pxbillrc01.cathaybk.com.tw", "國泰世華銀行信用卡2026年10月電子帳單", "cathay"),
+        ("rs@cf.taipeifubon.com.tw", "台北富邦銀行2026年9月信用卡帳單", "fubon"),
+        ("eservicetw@dbs.com", "星展銀行(台灣)信用卡電子對帳單-2026年10月份", "dbs"),
+        ("ebillservice@newebill.banksinopac.com.tw", "永豐銀行信用卡2026年10月份電子帳單通知", "sinopac"),
+        ("estatement@esunbank.com", "玉山銀行2026年09月信用卡電子帳單", "esun"),
+        ("estatement@ebillv2.card.ubot.com.tw", "聯邦銀行信用卡電子帳單(2026年10月)", "ubot"),
+        ("service@ebmail.hncb.com.tw", "華南銀行115年10月信用卡電子帳單", "hncb"),
+    ]
+
+    NON_CARD_HEADERS = [
+        ("webmaster@bhurecv.taishinbank.com.tw", "台新銀行綜合對帳單 2026年9月份"),
+        ("service@pxbillrc01.cathaybk.com.tw", "國泰世華銀行綜合對帳單"),
+        ("estatement@esunbank.com", "玉山銀行2026年09月綜合對帳單"),
+        ("service@emailer.megabank.com.tw", "兆豐銀行對帳單 2026年09月"),
+        ("estatement@ebillv2.card.ubot.com.tw", "聯邦銀行信用卡電子帳單入帳通知"),
+        ("service@ebmail.hncb.com.tw", "華南銀行信用卡紅利點數屆期通知"),
+    ]
+
+    ACCOUNT_NAMES = [
+        "中信英雄聯盟信用卡",
+        "中國信託Line Pay鼎極卡",
+        "中國信託Uniopen聯名卡",
+        "中華電信聯名卡",
+        "兆豐悠遊聯名卡",
+        "台新flygo信用卡",
+        "台新gogo信用卡",
+        "國泰cube信用卡",
+        "國泰台朔聯名卡",
+        "富邦J Point卡",
+        "星展Eco信用卡",
+        "永豐Daway信用卡",
+        "永豐Sports信用卡",
+        "永豐大戶信用卡",
+        "永豐幣倍卡",
+        "永豐幣倍卡 （日圓）",
+        "永豐現金回饋Green卡",
+        "永豐現金回饋JCB卡",
+        "玉山Unicard",
+        "玉山熊本熊卡 （台幣）",
+        "玉山熊本熊卡 （日幣）",
+        "聯邦 Line Bank 信用卡",
+        "華南SNY信用卡",
+        "華南東奧卡",
+    ]
+
+    def test_config_has_exactly_ten_supported_banks_and_no_secret_routing(self):
+        banks = unattended.load_banks()
+        self.assertEqual(set(banks), self.EXPECTED_BANK_IDS)
+        serialized = json.dumps(banks, ensure_ascii=False)
+        self.assertNotIn("keychain_service", serialized)
+        unattended.validate_bank_config(banks)
+
+    def test_real_statement_headers_match_one_bank(self):
+        for sender, subject, expected in self.HEADER_CASES:
+            with self.subTest(bank=expected):
+                self.assertEqual(unattended.match_bank(sender, subject), expected)
+
+    def test_display_name_header_is_parsed(self):
+        self.assertEqual(
+            unattended.match_bank(
+                '"國泰世華銀行" <service@pxbillrc01.cathaybk.com.tw>',
+                "國泰世華銀行信用卡2026年10月電子帳單",
+            ),
+            "cathay",
+        )
+
+    def test_general_bank_statements_and_notices_are_excluded(self):
+        for sender, subject in self.NON_CARD_HEADERS:
+            with self.subTest(subject=subject):
+                with self.assertRaises(unattended.UnattendedError) as raised:
+                    unattended.match_bank(sender, subject)
+                self.assertEqual(raised.exception.code, "BANK_NOT_SUPPORTED")
+
+    def test_all_current_credit_accounts_map_to_exactly_one_issuer(self):
+        for account_name in self.ACCOUNT_NAMES:
+            with self.subTest(account_name=account_name):
+                self.assertIn(
+                    unattended.match_account_bank(account_name),
+                    self.EXPECTED_BANK_IDS,
+                )
+
+    def test_match_bank_cli_emits_machine_readable_bank_id(self):
+        output = io.StringIO()
+        argv = [
+            "unattended.py",
+            "match-bank",
+            "--sender", "service@pxbillrc01.cathaybk.com.tw",
+            "--subject", "國泰世華銀行信用卡2026年10月電子帳單",
+        ]
+        with mock.patch("sys.argv", argv), redirect_stdout(output):
+            unattended.main()
+        self.assertEqual(json.loads(output.getvalue()), {"bank": "cathay"})
 
 
 class StateTest(unittest.TestCase):
