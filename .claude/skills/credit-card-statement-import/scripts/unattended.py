@@ -259,11 +259,22 @@ def validate_bank_config(banks):
             raise UnattendedError("BANK_CONFIG_INVALID", f"bank config fields are invalid: {bank_id}")
         if not isinstance(bank["display_name"], str) or not bank["display_name"].strip():
             raise UnattendedError("BANK_CONFIG_INVALID", f"bank display name is invalid: {bank_id}")
-        for field in ("sender_addresses", "subject_patterns", "account_name_patterns"):
+        for field in ("sender_addresses", "subject_patterns"):
             values = bank[field]
-            if not isinstance(values, list) or not values or not all(
+            if not isinstance(values, list) or not all(
                     isinstance(value, str) and value for value in values):
                 raise UnattendedError("BANK_CONFIG_INVALID", f"bank {field} is invalid: {bank_id}")
+        if bool(bank["sender_addresses"]) != bool(bank["subject_patterns"]):
+            raise UnattendedError(
+                "BANK_CONFIG_INVALID",
+                f"bank statement matchers must both be configured or disabled: {bank_id}",
+            )
+        values = bank["account_name_patterns"]
+        if not isinstance(values, list) or not values or not all(
+                isinstance(value, str) and value for value in values):
+            raise UnattendedError(
+                "BANK_CONFIG_INVALID", f"bank account_name_patterns is invalid: {bank_id}"
+            )
         if any(address != address.lower() for address in bank["sender_addresses"]):
             raise UnattendedError("BANK_CONFIG_INVALID", f"bank sender address is invalid: {bank_id}")
         if bank["password_strategy"] not in PASSWORD_STRATEGIES:

@@ -158,6 +158,7 @@ python3 $U credentials-check
 
 1. 執行 `python3 $U window` 取得本月 `[after, before)`；以 Gmail 搜尋日期範圍、`has:attachment filename:pdf`，再用 `banks.json` 的提示縮小範圍。
 2. 必須讀寄件者、主旨與內文，確認是信用卡電子帳單；寄件者提示只能篩選，不能取代內容確認。
+   - 中信目前停用郵件匹配：已觀察到的 `中國信託銀行電子對帳單 11510`／`CTBC_Bank_Estatement_11510.pdf` 是銀行／存款對帳單。真正的中信信用卡帳單 header 尚未出現前，`banks.json` 的中信寄件者與主旨規則維持空白；不得把一般電子對帳單當成信用卡帳單。
 3. 每個 PDF 以 Gmail `message_id + attachment_id` 識別：
 
    ```bash

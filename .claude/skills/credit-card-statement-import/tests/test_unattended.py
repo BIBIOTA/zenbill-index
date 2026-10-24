@@ -108,7 +108,6 @@ class BankConfigTest(unittest.TestCase):
     }
 
     HEADER_CASES = [
-        ("ebill@estats.ctbcbank.com", "中國信託銀行電子對帳單 11510", "ctbc"),
         ("billhunter@billhunter.megabank.com.tw", "兆豐銀行_信用卡對帳單115年7月24日", "mega"),
         ("webmaster@bhurecv.taishinbank.com.tw", "台新信用卡電子帳單 2026年10月", "taishin"),
         ("service@pxbillrc01.cathaybk.com.tw", "國泰世華銀行信用卡2026年10月電子帳單", "cathay"),
@@ -121,6 +120,7 @@ class BankConfigTest(unittest.TestCase):
     ]
 
     NON_CARD_HEADERS = [
+        ("ebill@estats.ctbcbank.com", "中國信託銀行電子對帳單 11510"),
         ("webmaster@bhurecv.taishinbank.com.tw", "台新銀行綜合對帳單 2026年9月份"),
         ("service@pxbillrc01.cathaybk.com.tw", "國泰世華銀行綜合對帳單"),
         ("estatement@esunbank.com", "玉山銀行2026年09月綜合對帳單"),
@@ -162,6 +162,11 @@ class BankConfigTest(unittest.TestCase):
         serialized = json.dumps(banks, ensure_ascii=False)
         self.assertNotIn("keychain_service", serialized)
         unattended.validate_bank_config(banks)
+
+    def test_ctbc_statement_matching_stays_disabled_until_a_card_header_is_observed(self):
+        banks = unattended.load_banks()
+        self.assertEqual(banks["ctbc"]["sender_addresses"], [])
+        self.assertEqual(banks["ctbc"]["subject_patterns"], [])
 
     def test_real_statement_headers_match_one_bank(self):
         for sender, subject, expected in self.HEADER_CASES:
@@ -412,6 +417,7 @@ class SkillContractTest(unittest.TestCase):
             "PDF_PASSWORD_REJECTED",
             "zenbill.credit-card-statement.<bank>",
             "不會自動刪除",
+            "中信目前停用郵件匹配",
         ]
         for marker in required:
             with self.subTest(marker=marker):

@@ -1,8 +1,8 @@
 {
   "ctbc": {
     "display_name": "中國信託",
-    "sender_addresses": ["ebill@estats.ctbcbank.com"],
-    "subject_patterns": ["^中國信託銀行電子對帳單 [0-9]{5,6}$"],
+    "sender_addresses": [],
+    "subject_patterns": [],
     "password_strategy": "identity_full_upper",
     "effective_from": null,
     "account_name_patterns": ["^(中信|中國信託|中華電信聯名卡)"]
