@@ -261,22 +261,132 @@ class SummaryTest(unittest.TestCase):
 class ExtractionTest(unittest.TestCase):
     @mock.patch("subprocess.run")
     @mock.patch("shutil.which")
+    def test_keychain_reader_uses_fixed_primary_profile(self, which, run):
+        which.return_value = "/usr/bin/security"
+        run.return_value = mock.Mock(returncode=0, stdout="A123456789\n", stderr="")
+
+        self.assertEqual(
+            unattended.read_keychain_secret(unattended.IDENTITY_SERVICE),
+            "A123456789",
+        )
+        self.assertEqual(
+            run.call_args.args[0],
+            [
+                "/usr/bin/security",
+                "find-generic-password",
+                "-w",
+                "-s",
+                unattended.IDENTITY_SERVICE,
+                "-a",
+                "primary",
+            ],
+        )
+
+    @mock.patch("subprocess.run")
+    @mock.patch("shutil.which")
+    def test_missing_identity_uses_safe_error(self, which, run):
+        which.return_value = "/usr/bin/security"
+        run.return_value = mock.Mock(returncode=44, stdout="", stderr="not found")
+        with self.assertRaises(unattended.UnattendedError) as raised:
+            unattended.read_keychain_secret(unattended.IDENTITY_SERVICE)
+        self.assertEqual(raised.exception.code, "IDENTITY_NOT_CONFIGURED")
+        self.assertNotIn("not found", str(raised.exception))
+
+    @mock.patch("subprocess.run")
+    @mock.patch("shutil.which")
     def test_password_is_only_sent_to_qpdf_stdin(self, which, run):
         which.side_effect = lambda name: f"/opt/homebrew/bin/{name}"
         run.side_effect = [
-            mock.Mock(returncode=0, stdout="bank-secret\n", stderr=""),
             mock.Mock(returncode=0, stdout="", stderr=""),
             mock.Mock(returncode=0, stdout="statement text", stderr=""),
         ]
         with tempfile.NamedTemporaryFile(suffix=".pdf") as pdf:
-            text = unattended.extract_pdf_text(
-                Path(pdf.name), "zenbill.credit-card-statement.cathay", "yuki")
+            text = unattended.extract_pdf_text(Path(pdf.name), "bank-secret")
 
         self.assertEqual(text, "statement text")
-        qpdf_call = run.call_args_list[1]
+        qpdf_call = run.call_args_list[0]
         self.assertNotIn("bank-secret", " ".join(qpdf_call.args[0]))
         self.assertEqual(qpdf_call.kwargs["input"], "bank-secret\n")
-        self.assertNotIn("bank-secret", repr(run.call_args_list[2]))
+        self.assertNotIn("bank-secret", repr(run.call_args_list[1]))
+
+    def test_bank_extraction_derives_password_without_fallback(self):
+        with mock.patch.object(unattended, "read_keychain_secret", create=True) as read_secret, \
+                mock.patch.object(unattended, "extract_pdf_text") as extract:
+            read_secret.side_effect = {
+                unattended.IDENTITY_SERVICE: "A123456789",
+                unattended.BIRTH_DATE_SERVICE: "19900203",
+            }.__getitem__
+            extract.return_value = "statement text"
+            result = unattended.extract_bank_pdf_text(
+                Path("statement.pdf"), "taishin", "2026-10")
+        self.assertEqual(result, "statement text")
+        extract.assert_called_once_with(Path("statement.pdf"), "890203")
+
+    @mock.patch("subprocess.run")
+    @mock.patch("shutil.which")
+    def test_qpdf_rejection_has_stable_safe_code(self, which, run):
+        which.side_effect = lambda name: f"/opt/homebrew/bin/{name}"
+        run.return_value = mock.Mock(returncode=2, stdout="", stderr="bad password")
+        with tempfile.NamedTemporaryFile(suffix=".pdf") as pdf:
+            with self.assertRaises(unattended.UnattendedError) as raised:
+                unattended.extract_pdf_text(Path(pdf.name), "bank-secret")
+        self.assertEqual(raised.exception.code, "PDF_PASSWORD_REJECTED")
+        self.assertNotIn("bank-secret", str(raised.exception))
+        self.assertNotIn("bad password", str(raised.exception))
+
+    def test_credentials_status_never_returns_values(self):
+        with mock.patch.object(unattended, "read_keychain_secret", create=True) as read_secret:
+            read_secret.side_effect = {
+                unattended.IDENTITY_SERVICE: "A123456789",
+                unattended.BIRTH_DATE_SERVICE: "19900203",
+            }.__getitem__
+            status = unattended.credentials_status()
+        self.assertEqual(
+            status,
+            {
+                "ok": True,
+                "identity": {"configured": True, "valid": True},
+                "birth_date": {"configured": True, "valid": True},
+            },
+        )
+        serialized = json.dumps(status)
+        self.assertNotIn("A123456789", serialized)
+        self.assertNotIn("19900203", serialized)
+
+    def test_credentials_check_cli_emits_only_status(self):
+        status = {
+            "ok": False,
+            "identity": {
+                "configured": False,
+                "valid": False,
+                "error_code": "IDENTITY_NOT_CONFIGURED",
+            },
+            "birth_date": {"configured": True, "valid": True},
+        }
+        output = io.StringIO()
+        with mock.patch.object(unattended, "credentials_status", return_value=status), \
+                mock.patch("sys.argv", ["unattended.py", "credentials-check"]), \
+                redirect_stdout(output):
+            unattended.main()
+        self.assertEqual(json.loads(output.getvalue()), status)
+
+    def test_extract_text_cli_requires_bank_and_statement_month(self):
+        output = io.StringIO()
+        argv = [
+            "unattended.py",
+            "extract-text",
+            "--bank", "taishin",
+            "--statement-month", "2026-10",
+            "--input", "statement.pdf",
+        ]
+        with mock.patch.object(
+                unattended,
+                "extract_bank_pdf_text",
+                return_value="statement text",
+        ) as extract, mock.patch("sys.argv", argv), redirect_stdout(output):
+            unattended.main()
+        self.assertEqual(output.getvalue(), "statement text")
+        extract.assert_called_once_with(Path("statement.pdf"), "taishin", "2026-10")
 
 
 class SkillContractTest(unittest.TestCase):

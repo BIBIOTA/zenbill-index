@@ -2,7 +2,6 @@
 """Deterministic helpers for unattended credit-card statement imports."""
 
 import argparse
-import getpass
 import json
 import os
 import re
@@ -321,19 +320,72 @@ def _required_program(name):
     return path
 
 
-def extract_pdf_text(pdf_path, keychain_service, keychain_account=None):
+def read_keychain_secret(service):
     security = _required_program("security")
+    result = subprocess.run(
+        [
+            security,
+            "find-generic-password",
+            "-w",
+            "-s",
+            service,
+            "-a",
+            PRIMARY_KEYCHAIN_ACCOUNT,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    value = result.stdout.rstrip("\r\n")
+    if result.returncode == 0 and value:
+        return value
+    if service == IDENTITY_SERVICE:
+        code = "IDENTITY_NOT_CONFIGURED"
+        label = "identity number"
+    elif service == BIRTH_DATE_SERVICE:
+        code = "BIRTH_DATE_NOT_CONFIGURED"
+        label = "birth date"
+    else:
+        code = "PASSWORD_RULE_UNSUPPORTED"
+        label = "credential"
+    raise UnattendedError(code, f"{label} is not configured")
+
+
+def derive_bank_password(bank_id, statement_month, banks=None):
+    banks = load_banks() if banks is None else banks
+    bank = banks.get(bank_id)
+    if bank is None:
+        raise UnattendedError("BANK_NOT_SUPPORTED", "unsupported bank")
+    return derive_pdf_password(bank, statement_month, read_keychain_secret)
+
+
+def credentials_status():
+    result = {"ok": True}
+    items = (
+        ("identity", IDENTITY_SERVICE, normalize_identity_number),
+        ("birth_date", BIRTH_DATE_SERVICE, normalize_birth_date),
+    )
+    for name, service, validator in items:
+        try:
+            value = read_keychain_secret(service)
+        except UnattendedError as exc:
+            result[name] = {"configured": False, "valid": False, "error_code": exc.code}
+            result["ok"] = False
+            continue
+        try:
+            validator(value)
+        except UnattendedError as exc:
+            result[name] = {"configured": True, "valid": False, "error_code": exc.code}
+            result["ok"] = False
+        else:
+            result[name] = {"configured": True, "valid": True}
+        finally:
+            value = None
+    return result
+
+
+def extract_pdf_text(pdf_path, password):
     qpdf = _required_program("qpdf")
     pdftotext = _required_program("pdftotext")
-    account = keychain_account or getpass.getuser()
-
-    password_run = subprocess.run(
-        [security, "find-generic-password", "-w", "-s", keychain_service, "-a", account],
-        capture_output=True, text=True,
-    )
-    password = password_run.stdout.rstrip("\r\n")
-    if password_run.returncode != 0 or not password:
-        raise UnattendedError("PASSWORD_NOT_CONFIGURED", "bank PDF password is not configured")
 
     with tempfile.TemporaryDirectory(prefix="zenbill-statement-") as directory:
         decrypted = Path(directory) / "decrypted.pdf"
@@ -343,7 +395,7 @@ def extract_pdf_text(pdf_path, keychain_service, keychain_account=None):
         )
         password = None
         if decrypt_run.returncode != 0:
-            raise UnattendedError("PDF_DECRYPT_FAILED", "qpdf could not decrypt the statement")
+            raise UnattendedError("PDF_PASSWORD_REJECTED", "qpdf rejected the statement password")
         text_run = subprocess.run(
             [pdftotext, "-layout", str(decrypted), "-"],
             capture_output=True, text=True,
@@ -351,6 +403,14 @@ def extract_pdf_text(pdf_path, keychain_service, keychain_account=None):
         if text_run.returncode != 0:
             raise UnattendedError("PDF_TEXT_EXTRACTION_FAILED", "pdftotext could not read the statement")
         return text_run.stdout
+
+
+def extract_bank_pdf_text(pdf_path, bank_id, statement_month):
+    password = derive_bank_password(bank_id, statement_month)
+    try:
+        return extract_pdf_text(pdf_path, password)
+    finally:
+        password = None
 
 
 def _read_json(path):
@@ -390,10 +450,11 @@ def cmd_state_mark(args):
 
 
 def cmd_extract_text(args):
-    bank = load_banks().get(args.bank)
-    if not bank:
-        raise UnattendedError("BANK_NOT_SUPPORTED", f"unsupported bank: {args.bank}")
-    sys.stdout.write(extract_pdf_text(Path(args.input), bank["keychain_service"], args.keychain_account))
+    sys.stdout.write(extract_bank_pdf_text(Path(args.input), args.bank, args.statement_month))
+
+
+def cmd_credentials_check(_args):
+    print(json.dumps(credentials_status()))
 
 
 def cmd_summary(args):
@@ -432,9 +493,12 @@ def main():
 
     extract = sub.add_parser("extract-text")
     extract.add_argument("--bank", required=True)
+    extract.add_argument("--statement-month", required=True)
     extract.add_argument("--input", required=True)
-    extract.add_argument("--keychain-account")
     extract.set_defaults(func=cmd_extract_text)
+
+    credentials = sub.add_parser("credentials-check")
+    credentials.set_defaults(func=cmd_credentials_check)
 
     summary = sub.add_parser("summary")
     summary.add_argument("--input", required=True, help="JSON array path, or - for stdin")
