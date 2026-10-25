@@ -314,6 +314,26 @@ class ExtractionTest(unittest.TestCase):
         self.assertEqual(qpdf_call.kwargs["input"], "bank-secret\n")
         self.assertNotIn("bank-secret", repr(run.call_args_list[1]))
 
+    @mock.patch("subprocess.run")
+    @mock.patch("shutil.which")
+    def test_qpdf_rejection_falls_back_to_pdfkit_with_password_only_on_stdin(self, which, run):
+        which.side_effect = lambda name: f"/usr/bin/{name}"
+        run.side_effect = [
+            mock.Mock(returncode=2, stdout="", stderr="qpdf rejected"),
+            mock.Mock(returncode=0, stdout="", stderr=""),
+            mock.Mock(returncode=0, stdout="", stderr=""),
+            mock.Mock(returncode=0, stdout="statement text", stderr=""),
+        ]
+
+        with tempfile.NamedTemporaryFile(suffix=".pdf") as pdf:
+            text = unattended.extract_pdf_text(Path(pdf.name), "bank-secret")
+
+        self.assertEqual(text, "statement text")
+        pdfkit_call = run.call_args_list[2]
+        self.assertEqual(pdfkit_call.kwargs["input"], "bank-secret\n")
+        for call in run.call_args_list:
+            self.assertNotIn("bank-secret", " ".join(str(arg) for arg in call.args[0]))
+
     def test_bank_extraction_derives_password_without_fallback(self):
         with mock.patch.object(unattended, "read_keychain_secret", create=True) as read_secret, \
                 mock.patch.object(unattended, "extract_pdf_text") as extract:
@@ -331,7 +351,11 @@ class ExtractionTest(unittest.TestCase):
     @mock.patch("shutil.which")
     def test_qpdf_rejection_has_stable_safe_code(self, which, run):
         which.side_effect = lambda name: f"/opt/homebrew/bin/{name}"
-        run.return_value = mock.Mock(returncode=2, stdout="", stderr="bad password")
+        run.side_effect = [
+            mock.Mock(returncode=2, stdout="", stderr="qpdf bad password"),
+            mock.Mock(returncode=0, stdout="", stderr=""),
+            mock.Mock(returncode=2, stdout="", stderr="pdfkit bad password"),
+        ]
         with tempfile.NamedTemporaryFile(suffix=".pdf") as pdf:
             with self.assertRaises(unattended.UnattendedError) as raised:
                 unattended.extract_pdf_text(Path(pdf.name), "bank-secret")
@@ -404,6 +428,7 @@ class SkillContractTest(unittest.TestCase):
             "batch --input",
             "先標記 `imported`，再通知",
             "qpdf --password-file=-",
+            "PDFKit fallback",
             "互動式 Workflow",
             "zenbill.statement.identity-number",
             "zenbill.statement.birth-date",

@@ -6,7 +6,7 @@
 
 **Architecture:** Keep Gmail discovery and bank-PDF interpretation in the existing repo-owned skill, while moving all deterministic and dangerous operations into testable Python CLIs. `statement.py batch` owns transactional validation/upsert; `unattended.py` owns candidate keys, durable state, notification summaries, macOS Keychain password retrieval, and safe PDF text extraction. OpenClaw schedules an isolated agent turn at 09:30 and enables it only after Keychain credentials and a rollback force-run succeed.
 
-**Tech Stack:** Python 3 stdlib (`argparse`, `json`, `unittest`, `subprocess`, atomic file replacement), PostgreSQL via `psql`, macOS Keychain, qpdf, Poppler `pdftotext`, Go notification domain constants, TypeScript shared types, OpenClaw automations.
+**Tech Stack:** Python 3 stdlib (`argparse`, `json`, `unittest`, `subprocess`, atomic file replacement), PostgreSQL via `psql`, macOS Keychain, qpdf, macOS PDFKit/clang compatibility fallback, Poppler `pdftotext`, Go notification domain constants, TypeScript shared types, OpenClaw automations.
 
 ---
 
@@ -118,11 +118,13 @@ The test stubs subprocesses and asserts the password is sent only on stdin to qp
 ```text
 security find-generic-password -w -s <service> -a <account>
   -> qpdf --password-file=- --decrypt encrypted.pdf decrypted.pdf
+  -> if qpdf rejects the same valid password for a PDF compatibility reason:
+       compile run-scoped PDFKit helper and pass the same password on stdin
   -> pdftotext -layout decrypted.pdf -
   -> unlink decrypted.pdf in finally
 ```
 
-Fail with stable codes `PASSWORD_NOT_CONFIGURED`, `PDF_DECRYPT_FAILED`, or `PDF_TEXT_EXTRACTION_FAILED`. Require qpdf and never fall back to `pdftotext -upw` because that exposes the password in the process list.
+Fail with stable codes `PASSWORD_NOT_CONFIGURED`, `PDF_PASSWORD_REJECTED`, or `PDF_TEXT_EXTRACTION_FAILED`. Require qpdf and never fall back to `pdftotext -upw` because that exposes the password in the process list. PDFKit is an engine fallback only: it must receive the same password on stdin and must not try any alternate password rule.
 
 - [ ] **Step 5: Add non-secret bank metadata and CLI commands**
 

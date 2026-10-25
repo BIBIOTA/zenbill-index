@@ -178,13 +178,13 @@ python3 $U credentials-check
 | `identity_suffix_2_birth_mmdd` | 台新 | 身分證後 2 碼＋生日 `MMDD`；只適用 2024-12 以後帳單 |
 | `identity_suffix_4_birth_mmdd` | 星展 | 身分證後 4 碼＋生日 `MMDD` |
 
-不得在解密失敗後輪試其他策略。Extractor 透過 stdin 呼叫 `qpdf --password-file=-`，只把短暫解密副本交給 `pdftotext`：
+不得在解密失敗後輪試其他策略。Extractor 先透過 stdin 呼叫 `qpdf --password-file=-`；若 qpdf 因 PDF 加密相容性拒絕，才以同一個推導密碼、同樣只走 stdin 的 macOS **PDFKit fallback** 解鎖。這是解密引擎 fallback，不是改試其他密碼。兩條路徑都只把短暫解密副本交給 `pdftotext`：
 
 ```bash
 python3 $U extract-text --bank "$BANK_ID" --statement-month "$YYYY_MM" --input "$PDF_PATH"
 ```
 
-禁止改用 `pdftotext -upw`，因為密碼會出現在 process argv。下列錯誤只能記錄代碼，不得記錄 Keychain 值或推導密碼：
+禁止改用 `pdftotext -upw`，因為密碼會出現在 process argv。PDFKit helper 必須從 repo 內固定 Objective-C source 編譯到 run-scoped 暫存目錄，輸入、輸出路徑可以在 argv，密碼不可以；結束時與解密副本一起刪除。下列錯誤只能記錄代碼，不得記錄 Keychain 值或推導密碼：
 
 - `IDENTITY_NOT_CONFIGURED`、`BIRTH_DATE_NOT_CONFIGURED`：`retryable_error`。
 - `PDF_PASSWORD_REJECTED`：`retryable_error`，可能是銀行改規則；不要猜密碼。

@@ -400,13 +400,50 @@ def extract_pdf_text(pdf_path, password):
 
     with tempfile.TemporaryDirectory(prefix="zenbill-statement-") as directory:
         decrypted = Path(directory) / "decrypted.pdf"
-        decrypt_run = subprocess.run(
-            [qpdf, str(pdf_path), "--password-file=-", "--decrypt", str(decrypted)],
-            input=password + "\n", capture_output=True, text=True,
-        )
-        password = None
-        if decrypt_run.returncode != 0:
-            raise UnattendedError("PDF_PASSWORD_REJECTED", "qpdf rejected the statement password")
+        try:
+            decrypt_run = subprocess.run(
+                [qpdf, str(pdf_path), "--password-file=-", "--decrypt", str(decrypted)],
+                input=password + "\n", capture_output=True, text=True,
+            )
+            if decrypt_run.returncode != 0:
+                clang = _required_program("clang")
+                helper = Path(directory) / "pdfkit-unlock"
+                source = Path(__file__).with_name("pdfkit_unlock.m")
+                compile_run = subprocess.run(
+                    [
+                        clang,
+                        "-fobjc-arc",
+                        "-framework", "Foundation",
+                        "-framework", "PDFKit",
+                        str(source),
+                        "-o", str(helper),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                if compile_run.returncode != 0:
+                    raise UnattendedError(
+                        "PDF_TEXT_EXTRACTION_FAILED",
+                        "PDFKit unlock helper could not be compiled",
+                    )
+                pdfkit_run = subprocess.run(
+                    [str(helper), str(pdf_path), str(decrypted)],
+                    input=password + "\n",
+                    capture_output=True,
+                    text=True,
+                )
+                if pdfkit_run.returncode == 2:
+                    raise UnattendedError(
+                        "PDF_PASSWORD_REJECTED",
+                        "statement password was rejected",
+                    )
+                if pdfkit_run.returncode != 0:
+                    raise UnattendedError(
+                        "PDF_TEXT_EXTRACTION_FAILED",
+                        "PDFKit could not unlock the statement",
+                    )
+        finally:
+            password = None
         text_run = subprocess.run(
             [pdftotext, "-layout", str(decrypted), "-"],
             capture_output=True, text=True,

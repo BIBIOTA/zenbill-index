@@ -53,7 +53,7 @@ security add-generic-password -a primary -s zenbill.statement.birth-date -U -w
 
 設定檢查工具只能回報項目是否存在、身分證格式與檢查碼是否有效、生日是否為有效的 `YYYYMMDD`，不得輸出原值。完整 Keychain 值不接受 chat 明文。
 
-每次解密時，helper 依銀行策略只讀必要項目，在記憶體中正規化與組合密碼，再以 stdin 傳給 `qpdf --password-file=-`。`qpdf` 產生只存在 run-scoped 暫存目錄的解密副本，再交給 `pdftotext`；成功與失敗路徑都必須清除整個目錄。下載的加密 PDF 同樣只放在該暫存目錄。
+每次解密時，helper 依銀行策略只讀必要項目，在記憶體中正規化與組合密碼，再以 stdin 傳給 `qpdf --password-file=-`。若 qpdf 因特定 PDF 加密實作相容性拒絕，才以同一密碼、同樣只走 stdin 的 macOS PDFKit helper 解鎖；不得藉 fallback 改試其他密碼。PDFKit helper 由 repo 內固定 source 編譯到 run-scoped 暫存目錄。任一路徑產生的解密副本只交給 `pdftotext`；成功與失敗都必須清除整個目錄。下載的加密 PDF 同樣只放在該暫存目錄。
 
 秘密、原始個資與推導密碼不得寫入 repo、銀行設定、OpenClaw prompt、狀態檔、ZenBill DB、通知、log、錯誤訊息、命令輸出或 process argv。為了每日無人值守，登入中的同一 macOS 使用者及獲授權的 `/usr/bin/security` 可讀取 Keychain 項目；本設計不聲稱能同時做到無人值守與每次人工解鎖。
 
@@ -189,7 +189,7 @@ DB notification 建立失敗視為匯入後異常：帳單資料不回滾，附�
 - 第二次處理同附件不重複寫入或通知。
 - 通知摘要在單卡與多卡時的格式。
 - log、例外、argv、狀態 JSON 與通知不含身分證、生日、推導密碼或 PDF 全文。
-- qpdf 只能透過 stdin 接收密碼，且成功與失敗路徑都會刪除解密暫存檔。
+- qpdf 與 PDFKit fallback 都只能透過 stdin 接收同一個推導密碼；密碼不進 argv，且成功與失敗路徑都會刪除 helper、下載檔與解密暫存檔。
 
 ### 銀行設定測試
 
