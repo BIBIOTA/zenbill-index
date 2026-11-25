@@ -40,6 +40,7 @@ def account(
         "name": name,
         "currency": currency,
         "type": "CREDIT",
+        "archived_at": None,
         "closing_day": 16,
     }
 

@@ -139,6 +139,16 @@ class AccountMappingTest(unittest.TestCase):
 
         self.assertEqual(raised.exception.code, "ACCOUNT_MAPPING_MISSING")
 
+    def test_account_missing_explicit_archive_state_is_not_eligible(self):
+        parsed = candidate(currency="TWD", card_last4="1234", card_name_hint="Cube")
+        unmarked = account(name="國泰 Cube")
+        unmarked.pop("archived_at", None)
+
+        with self.assertRaises(AccountMappingError) as raised:
+            map_candidate("cathay", parsed, [unmarked], self.HINTS)
+
+        self.assertEqual(raised.exception.code, "ACCOUNT_MAPPING_MISSING")
+
     def test_account_closing_day_must_be_an_integer_from_1_to_31(self):
         parsed = candidate(currency="TWD", card_last4="1234", card_name_hint="Cube")
         for closing_day in (None, True, 0, 32):
