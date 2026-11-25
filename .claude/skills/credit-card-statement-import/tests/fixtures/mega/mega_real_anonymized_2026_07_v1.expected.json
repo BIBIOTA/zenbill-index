@@ -1,7 +1,7 @@
 {
   "ok": false,
   "bank_id": "mega",
-  "layout_id": "synthetic_quarantine_v1",
+  "layout_id": "mega_real_anonymized_2026_07_v1",
   "parser_version": "0",
   "error_code": "UNKNOWN_LAYOUT"
 }

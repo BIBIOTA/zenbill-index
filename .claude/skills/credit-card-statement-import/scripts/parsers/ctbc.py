@@ -2,6 +2,8 @@
 
 from .base import ParserError
 
+WRITE_CAPABLE = False
+
 
 def parse(text):
     """Reject synthetic and unknown CTBC layouts without inferring fields."""

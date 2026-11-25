@@ -26,10 +26,13 @@ class BankRegistryTest(unittest.TestCase):
             registry.get_parser("unknown")
         self.assertEqual(raised.exception.code, "BANK_NOT_SUPPORTED")
 
-    def test_known_unimplemented_parser_is_disabled(self):
-        with self.assertRaises(registry.RegistryError) as raised:
-            registry.get_parser("cathay")
-        self.assertEqual(raised.exception.code, "PARSER_DISABLED")
+    def test_known_unimplemented_parser_is_deny_only(self):
+        parser = registry.get_parser("cathay")
+
+        self.assertFalse(registry.is_write_capable(parser))
+        with self.assertRaises(registry.ParserError) as raised:
+            parser.parse("an unimplemented statement layout")
+        self.assertEqual(raised.exception.code, "UNKNOWN_LAYOUT")
 
 
 class AccountMappingTest(unittest.TestCase):

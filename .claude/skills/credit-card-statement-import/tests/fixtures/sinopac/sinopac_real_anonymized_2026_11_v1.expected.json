@@ -1,7 +1,7 @@
 {
   "ok": false,
-  "bank_id": "cathay",
-  "layout_id": "synthetic_quarantine_v1",
+  "bank_id": "sinopac",
+  "layout_id": "sinopac_real_anonymized_2026_11_v1",
   "parser_version": "0",
   "error_code": "UNKNOWN_LAYOUT"
 }

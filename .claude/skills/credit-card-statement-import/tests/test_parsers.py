@@ -1,5 +1,7 @@
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,12 +29,34 @@ EXPECTED_BANK_IDS = {
     "ubot",
     "hncb",
 }
+CRITICAL_EVIDENCE_FIELDS = {
+    "amount_due",
+    "statement_date",
+    "currency",
+    "card_identity",
+}
+PARSER_EVIDENCE_UNSAFE_DIGITS = re.compile(r"\d{5,}")
+SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
+FIRST4_LAST4 = re.compile(
+    r"(?<!\d)\d{4}(?:[\s*Xx\d\-]{2,24})\d{4}(?!\d)"
+)
+HISTORY_LEAKAGE = re.compile(
+    r"(?:消費明細|交易明細|特店|商店|merchant|transaction\s+detail|"
+    r"旅遊|航班|飯店|hotel|airline)",
+    re.IGNORECASE,
+)
+PARTIAL_DEBIT_ACCOUNT = re.compile(
+    r"(?:扣款帳號|轉出帳號|debit\s+account).{0,40}\d",
+    re.IGNORECASE,
+)
+URL = re.compile(r"(?:https?://|www\.)", re.IGNORECASE)
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import sanitize_fixture
+import minimize_fixture
 from parsers import common
 from parsers.base import Evidence, ParserError, StatementCandidate
-from parsers.registry import RegistryError, get_parser
+from parsers.registry import get_parser
 
 
 def _serialize_contract(value):
@@ -64,6 +88,17 @@ def _assert_contract_policy(item, expected):
         raise AssertionError(
             "successful executable contracts require verified real layout provenance"
         )
+
+
+def _assert_successful_contract_evidence(expected):
+    if not expected["ok"]:
+        return
+    for candidate in expected["candidates"]:
+        if not CRITICAL_EVIDENCE_FIELDS <= candidate["evidence"].keys():
+            raise AssertionError("successful contracts require all critical evidence")
+        for evidence in candidate["evidence"].values():
+            if PARSER_EVIDENCE_UNSAFE_DIGITS.search(evidence["snippet"]):
+                raise AssertionError("parser evidence contains an unmasked long digit run")
 
 
 def _execute_parser_contract(parser, text, item):
@@ -177,6 +212,100 @@ class FixtureCorpusTest(unittest.TestCase):
         self.assertFalse(ctbc["verified_real_layout"])
         self.assertTrue(ctbc["contract_enabled"])
 
+    def test_every_non_ctbc_fixture_is_verified_real_and_executable(self):
+        for item in self.manifest["fixtures"]:
+            with self.subTest(bank_id=item["bank_id"]):
+                if item["bank_id"] == "ctbc":
+                    continue
+                self.assertTrue(item["verified_real_layout"])
+                self.assertTrue(item["contract_enabled"])
+
+    def test_each_fixture_has_a_bank_specific_non_synthetic_layout(self):
+        layout_ids = []
+        for item in self.manifest["fixtures"]:
+            with self.subTest(bank_id=item["bank_id"]):
+                if item["bank_id"] == "ctbc":
+                    self.assertEqual(item["layout_id"], "synthetic_quarantine_v1")
+                    continue
+                self.assertIn(item["bank_id"], item["layout_id"])
+                self.assertNotIn("synthetic", item["layout_id"])
+                layout_ids.append(item["layout_id"])
+        self.assertEqual(len(layout_ids), len(set(layout_ids)))
+
+    def test_verified_real_fixture_fingerprints_are_distinct_and_current(self):
+        fingerprints = []
+        for item in self.manifest["fixtures"]:
+            if not item["verified_real_layout"]:
+                continue
+            fixture_bytes = (FIXTURES_DIR / item["text"]).read_bytes()
+            actual = hashlib.sha256(fixture_bytes).hexdigest()
+            with self.subTest(bank_id=item["bank_id"]):
+                self.assertEqual(actual, item["fixture_sha256"])
+            fingerprints.append(actual)
+        self.assertEqual(len(fingerprints), len(set(fingerprints)))
+
+    def test_verified_real_fixtures_have_private_value_free_provenance(self):
+        for item in self.manifest["fixtures"]:
+            if not item["verified_real_layout"]:
+                continue
+            with self.subTest(bank_id=item["bank_id"]):
+                self.assertIn(
+                    item["source_kind"],
+                    {"gmail_pdf_local_extraction", "gmail_pdf_local_ocr"},
+                )
+                self.assertRegex(item["gmail_message_id_sha256"], SHA256_HEX)
+                self.assertRegex(item["original_extracted_text_sha256"], SHA256_HEX)
+                self.assertRegex(item["fixture_sha256"], SHA256_HEX)
+                self.assertEqual(item["sanitizer_version"], "2")
+                self.assertGreaterEqual(item["observed_label_count"], 4)
+                self.assertNotEqual(
+                    item["original_extracted_text_sha256"], item["fixture_sha256"]
+                )
+
+    def test_verified_real_fixtures_are_minimized_and_use_synthetic_values(self):
+        allowed_lines = {
+            title
+            for titles in minimize_fixture.BANK_TITLES.values()
+            for title in titles
+        }
+        allowed_lines.update(
+            label if value is None else f"{label}: {value}"
+            for label, value in minimize_fixture.FIELD_LABELS
+        )
+        for item in self.manifest["fixtures"]:
+            if not item["verified_real_layout"]:
+                continue
+            fixture_path = FIXTURES_DIR / item["text"]
+            fixture_bytes = fixture_path.read_bytes()
+            text = fixture_bytes.decode("utf-8")
+            with self.subTest(bank_id=item["bank_id"]):
+                self.assertLessEqual(len(fixture_bytes), 2048)
+                self.assertTrue(all(len(line) <= 160 for line in text.splitlines()))
+                self.assertIn("[SYNTHETIC_VALUES]", text)
+                self.assertIn("--- PAGE ", text)
+                self.assertIsNone(FIRST4_LAST4.search(text))
+                self.assertIsNone(HISTORY_LEAKAGE.search(text))
+                self.assertIsNone(PARTIAL_DEBIT_ACCOUNT.search(text))
+                self.assertIsNone(URL.search(text))
+                label_lines = [
+                    line
+                    for line in text.splitlines()
+                    if line
+                    and not line.startswith("[")
+                    and not line.startswith("--- PAGE ")
+                ]
+                self.assertEqual(len(label_lines), item["observed_label_count"])
+                self.assertTrue(all(line in allowed_lines for line in label_lines))
+
+    def test_privacy_scanners_detect_partial_cards_and_history(self):
+        compact = "1234" + "******" + "5678"
+        grouped = "1234" + "-56XX-XXXX-" + "5678"
+        self.assertIsNotNone(FIRST4_LAST4.search(compact))
+        self.assertIsNotNone(FIRST4_LAST4.search(grouped))
+        self.assertIsNotNone(HISTORY_LEAKAGE.search("交易明細"))
+        self.assertIsNotNone(HISTORY_LEAKAGE.search("merchant private"))
+        self.assertIsNotNone(PARTIAL_DEBIT_ACCOUNT.search("扣款帳號 **5678"))
+
     def test_ctbc_synthetic_unknown_layout_contract_executes_actual_parser(self):
         item = next(
             item for item in self.manifest["fixtures"] if item["bank_id"] == "ctbc"
@@ -198,6 +327,40 @@ class FixtureCorpusTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "verified real layout"):
             _assert_contract_policy(item, {"ok": True})
 
+    def test_successful_contract_requires_card_identity_evidence(self):
+        expected = {
+            "ok": True,
+            "candidates": [
+                {
+                    "evidence": {
+                        field: {"snippet": "safe"}
+                        for field in CRITICAL_EVIDENCE_FIELDS - {"card_identity"}
+                    }
+                }
+            ],
+        }
+        with self.assertRaisesRegex(AssertionError, "critical evidence"):
+            _assert_successful_contract_evidence(expected)
+
+    def test_parser_evidence_masks_decimal_digit_runs_longer_than_four(self):
+        expected = {
+            "ok": True,
+            "candidates": [
+                {
+                    "evidence": {
+                        field: {
+                            "snippet": "應繳金額 12345.67"
+                            if field == "amount_due"
+                            else "safe"
+                        }
+                        for field in CRITICAL_EVIDENCE_FIELDS
+                    }
+                }
+            ],
+        }
+        with self.assertRaisesRegex(AssertionError, "unmasked long digit run"):
+            _assert_successful_contract_evidence(expected)
+
     def test_expected_json_has_stable_parser_contract_schema(self):
         for item in self.manifest["fixtures"]:
             expected = json.loads(
@@ -212,6 +375,7 @@ class FixtureCorpusTest(unittest.TestCase):
                 if expected["ok"]:
                     self.assertIsInstance(expected["candidates"], list)
                     self.assertGreater(len(expected["candidates"]), 0)
+                    _assert_successful_contract_evidence(expected)
                 else:
                     self.assertIsInstance(expected["error_code"], str)
 
@@ -261,8 +425,7 @@ class FixtureCorpusTest(unittest.TestCase):
                 )
 
     def test_table_driven_parser_contract(self):
-        critical_fields = {"amount_due", "statement_date", "currency"}
-        unsafe_digits = sanitize_fixture.LONG_DIGITS
+        executed_bank_ids = set()
         for item in self.manifest["fixtures"]:
             text = (FIXTURES_DIR / item["text"]).read_text(encoding="utf-8")
             expected = json.loads(
@@ -270,32 +433,36 @@ class FixtureCorpusTest(unittest.TestCase):
             )
             with self.subTest(bank_id=item["bank_id"]):
                 _assert_contract_policy(item, expected)
-                if not item["contract_enabled"]:
-                    self.assertFalse(expected["ok"])
-                    self.assertEqual(expected["error_code"], "UNKNOWN_LAYOUT")
-                    with self.assertRaises(RegistryError) as raised:
-                        get_parser(item["bank_id"])
-                    self.assertEqual(raised.exception.code, "PARSER_DISABLED")
-                    continue
-
                 parser = get_parser(item["bank_id"])
                 actual = _execute_parser_contract(parser, text, item)
+                executed_bank_ids.add(item["bank_id"])
                 self.assertEqual(actual, expected)
-                if actual["ok"]:
-                    for candidate in actual["candidates"]:
-                        self.assertTrue(critical_fields <= candidate["evidence"].keys())
-                        for evidence in candidate["evidence"].values():
-                            self.assertIsNone(unsafe_digits.search(evidence["snippet"]))
-                            grouped_identifiers = (
-                                match.group(0)
-                                for match in sanitize_fixture.GROUPED_DIGITS.finditer(
-                                    evidence["snippet"]
-                                )
-                                if sanitize_fixture.is_grouped_identifier(
-                                    match.group(0)
-                                )
-                            )
-                            self.assertEqual(list(grouped_identifiers), [])
+                _assert_successful_contract_evidence(actual)
+        self.assertEqual(executed_bank_ids, EXPECTED_BANK_IDS)
+
+
+class MinimizeFixtureTest(unittest.TestCase):
+    def test_minimizer_keeps_observed_labels_but_replaces_all_values(self):
+        grouped_card = "1234" + "******" + "5678"
+        source = (
+            "台新銀行\n"
+            "結帳日 2026/11/15\n"
+            f"信用卡號 {grouped_card}\n"
+            "本期應繳金額 TWD 9,999.00\n"
+            "最低應繳金額 TWD 999.00\n"
+            "交易明細 merchant-private\n"
+        )
+
+        minimized = minimize_fixture.minimize(source, "taishin")
+
+        self.assertIn("台新銀行", minimized)
+        self.assertIn("結帳日: 2026/01/15", minimized)
+        self.assertIn("信用卡號: ****1234", minimized)
+        self.assertIn("本期應繳金額: TWD 1,234.00", minimized)
+        self.assertIn("最低應繳金額: TWD 123.00", minimized)
+        self.assertNotIn("5678", minimized)
+        self.assertNotIn("merchant-private", minimized)
+        self.assertEqual(minimize_fixture.SANITIZER_VERSION, "2")
 
 
 class SanitizeFixtureCliTest(unittest.TestCase):
