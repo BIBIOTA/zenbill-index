@@ -42,7 +42,17 @@ BANK_CONFIG_FIELDS = {
     "subject_patterns",
     "password_strategy",
     "effective_from",
-    "account_name_patterns",
+    "parser_layouts",
+    "write_enabled",
+    "ocr_enabled",
+    "account_hints",
+}
+ACCOUNT_HINT_FIELDS = {
+    "account_name", "currency", "card_last4", "card_name_aliases",
+}
+SUPPORTED_CURRENCIES = {
+    "TWD", "USD", "JPY", "EUR", "GBP", "AUD",
+    "CAD", "CHF", "HKD", "SGD", "CNY", "KRW",
 }
 TAIWAN_ID_LETTER_CODES = {
     "A": 10, "B": 11, "C": 12, "D": 13, "E": 14, "F": 15,
@@ -269,12 +279,59 @@ def validate_bank_config(banks):
                 "BANK_CONFIG_INVALID",
                 f"bank statement matchers must both be configured or disabled: {bank_id}",
             )
-        values = bank["account_name_patterns"]
-        if not isinstance(values, list) or not values or not all(
-                isinstance(value, str) and value for value in values):
-            raise UnattendedError(
-                "BANK_CONFIG_INVALID", f"bank account_name_patterns is invalid: {bank_id}"
-            )
+        layouts = bank["parser_layouts"]
+        if (not isinstance(layouts, list) or not layouts
+                or not all(isinstance(layout, str) for layout in layouts)
+                or len(layouts) != len(set(layouts))):
+            raise UnattendedError("BANK_CONFIG_INVALID", f"bank parser_layouts is invalid: {bank_id}")
+        if not all(
+                isinstance(layout, str)
+                and re.fullmatch(rf"{re.escape(bank_id)}-v[1-9][0-9]*", layout)
+                for layout in layouts):
+            raise UnattendedError("BANK_CONFIG_INVALID", f"bank parser_layouts is invalid: {bank_id}")
+        if type(bank["write_enabled"]) is not bool or type(bank["ocr_enabled"]) is not bool:
+            raise UnattendedError("BANK_CONFIG_INVALID", f"bank flags are invalid: {bank_id}")
+        hints = bank["account_hints"]
+        if not isinstance(hints, list) or not hints:
+            raise UnattendedError("BANK_CONFIG_INVALID", f"bank account_hints is invalid: {bank_id}")
+        account_names = set()
+        aliases = set()
+        for hint in hints:
+            if not isinstance(hint, dict) or set(hint) != ACCOUNT_HINT_FIELDS:
+                raise UnattendedError(
+                    "BANK_CONFIG_INVALID", f"bank account hint fields are invalid: {bank_id}"
+                )
+            account_name = hint["account_name"]
+            if (not isinstance(account_name, str) or not account_name.strip()
+                    or account_name != account_name.strip() or account_name in account_names):
+                raise UnattendedError(
+                    "BANK_CONFIG_INVALID", f"bank account name is invalid: {bank_id}"
+                )
+            account_names.add(account_name)
+            currency = hint["currency"]
+            if not isinstance(currency, str) or currency not in SUPPORTED_CURRENCIES:
+                raise UnattendedError(
+                    "BANK_CONFIG_INVALID", f"bank account currency is invalid: {bank_id}"
+                )
+            last4 = hint["card_last4"]
+            if last4 is not None and (
+                    not isinstance(last4, str) or not re.fullmatch(r"[0-9]{4}", last4)):
+                raise UnattendedError(
+                    "BANK_CONFIG_INVALID", f"bank card_last4 is invalid: {bank_id}"
+                )
+            hint_aliases = hint["card_name_aliases"]
+            if not isinstance(hint_aliases, list):
+                raise UnattendedError(
+                    "BANK_CONFIG_INVALID", f"bank card_name_aliases is invalid: {bank_id}"
+                )
+            for alias in hint_aliases:
+                folded = alias.casefold() if isinstance(alias, str) else None
+                if (not isinstance(alias, str) or not alias.strip() or alias != alias.strip()
+                        or folded in aliases):
+                    raise UnattendedError(
+                        "BANK_CONFIG_INVALID", f"bank card_name_aliases is invalid: {bank_id}"
+                    )
+                aliases.add(folded)
         if any(address != address.lower() for address in bank["sender_addresses"]):
             raise UnattendedError("BANK_CONFIG_INVALID", f"bank sender address is invalid: {bank_id}")
         if bank["password_strategy"] not in PASSWORD_STRATEGIES:
@@ -285,8 +342,6 @@ def validate_bank_config(banks):
             for pattern in bank["subject_patterns"]:
                 if not pattern.startswith("^") or not pattern.endswith("$"):
                     raise re.error("subject pattern must be anchored")
-                re.compile(pattern)
-            for pattern in bank["account_name_patterns"]:
                 re.compile(pattern)
         except re.error:
             raise UnattendedError("BANK_CONFIG_INVALID", f"bank regex is invalid: {bank_id}") from None
@@ -319,7 +374,7 @@ def match_account_bank(account_name, banks=None):
     matches = [
         bank_id
         for bank_id, bank in banks.items()
-        if any(re.search(pattern, account_name) for pattern in bank["account_name_patterns"])
+        if any(hint["account_name"] == account_name for hint in bank["account_hints"])
     ]
     return _unique_bank_match(matches)
 

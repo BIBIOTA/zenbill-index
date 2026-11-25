@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+from copy import deepcopy
 from contextlib import redirect_stdout
 from datetime import date
 from pathlib import Path
@@ -161,7 +162,51 @@ class BankConfigTest(unittest.TestCase):
         self.assertEqual(set(banks), self.EXPECTED_BANK_IDS)
         serialized = json.dumps(banks, ensure_ascii=False)
         self.assertNotIn("keychain_service", serialized)
+        self.assertNotIn("account_name_patterns", serialized)
         unattended.validate_bank_config(banks)
+
+    def test_config_has_disabled_writes_layouts_and_exact_account_hints(self):
+        banks = unattended.load_banks()
+        for bank_id, bank in banks.items():
+            with self.subTest(bank=bank_id):
+                self.assertEqual(bank["parser_layouts"], [f"{bank_id}-v1"])
+                self.assertIs(bank["write_enabled"], False)
+                self.assertIs(bank["ocr_enabled"], True)
+                self.assertTrue(bank["account_hints"])
+                self.assertTrue(all(hint["card_last4"] is None for hint in bank["account_hints"]))
+
+    def test_config_rejects_invalid_exact_mapping_schema(self):
+        cases = []
+
+        invalid = deepcopy(unattended.load_banks())
+        invalid["cathay"]["write_enabled"] = 0
+        cases.append(("boolean", invalid))
+
+        invalid = deepcopy(unattended.load_banks())
+        invalid["cathay"]["parser_layouts"] = ["other-v1"]
+        cases.append(("layout", invalid))
+
+        invalid = deepcopy(unattended.load_banks())
+        invalid["cathay"]["account_hints"][0]["currency"] = "NTD"
+        cases.append(("currency", invalid))
+
+        invalid = deepcopy(unattended.load_banks())
+        invalid["cathay"]["account_hints"][0]["card_last4"] = "12345"
+        cases.append(("last4", invalid))
+
+        invalid = deepcopy(unattended.load_banks())
+        invalid["cathay"]["account_hints"][0]["account_name"] = ""
+        cases.append(("account name", invalid))
+
+        invalid = deepcopy(unattended.load_banks())
+        invalid["cathay"]["account_hints"][0]["card_name_aliases"] = ["Cube", "cube"]
+        cases.append(("aliases", invalid))
+
+        for label, banks in cases:
+            with self.subTest(label=label):
+                with self.assertRaises(unattended.UnattendedError) as raised:
+                    unattended.validate_bank_config(banks)
+                self.assertEqual(raised.exception.code, "BANK_CONFIG_INVALID")
 
     def test_ctbc_statement_matching_stays_disabled_until_a_card_header_is_observed(self):
         banks = unattended.load_banks()
