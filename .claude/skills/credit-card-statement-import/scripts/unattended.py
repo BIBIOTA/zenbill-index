@@ -303,16 +303,21 @@ def validate_bank_config(banks):
                 )
             account_name = hint["account_name"]
             if (not isinstance(account_name, str) or not account_name.strip()
-                    or account_name != account_name.strip() or account_name in account_names):
+                    or account_name != account_name.strip()):
                 raise UnattendedError(
                     "BANK_CONFIG_INVALID", f"bank account name is invalid: {bank_id}"
                 )
-            account_names.add(account_name)
             currency = hint["currency"]
             if not isinstance(currency, str) or currency not in SUPPORTED_CURRENCIES:
                 raise UnattendedError(
                     "BANK_CONFIG_INVALID", f"bank account currency is invalid: {bank_id}"
                 )
+            account_key = (currency, account_name)
+            if account_key in account_names:
+                raise UnattendedError(
+                    "BANK_CONFIG_INVALID", f"bank account name is invalid: {bank_id}"
+                )
+            account_names.add(account_key)
             last4 = hint["card_last4"]
             if last4 is not None and (
                     not isinstance(last4, str) or not re.fullmatch(r"[0-9]{4}", last4)):
@@ -326,12 +331,13 @@ def validate_bank_config(banks):
                 )
             for alias in hint_aliases:
                 folded = alias.casefold() if isinstance(alias, str) else None
+                alias_key = (currency, folded)
                 if (not isinstance(alias, str) or not alias.strip() or alias != alias.strip()
-                        or folded in aliases):
+                        or alias_key in aliases):
                     raise UnattendedError(
                         "BANK_CONFIG_INVALID", f"bank card_name_aliases is invalid: {bank_id}"
                     )
-                aliases.add(folded)
+                aliases.add(alias_key)
         if any(address != address.lower() for address in bank["sender_addresses"]):
             raise UnattendedError("BANK_CONFIG_INVALID", f"bank sender address is invalid: {bank_id}")
         if bank["password_strategy"] not in PASSWORD_STRATEGIES:

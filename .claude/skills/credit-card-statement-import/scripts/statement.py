@@ -4,7 +4,8 @@
 Subcommands (all print JSON):
 
     accounts  [--name KW] [--db DB]
-        Active CREDIT accounts: id, name, currency, closing_day, payment_due_day.
+        Active CREDIT accounts: id, name, type, currency, closing_day,
+        payment_due_day, archived_at.
 
     cycle     --closing-day N --statement-date YYYY-MM-DD
         The ZenBill cycle whose end is the latest one on or before the bank's
@@ -186,8 +187,8 @@ def cmd_accounts(args):
     if args.name:
         where += " AND name ILIKE " + sql_lit(f"%{args.name}%")
     rows = psql_json(args.db, (
-        "SELECT COALESCE(json_agg(a ORDER BY a.name), '[]') FROM (SELECT id, name, currency, "
-        f"closing_day, payment_due_day FROM accounts WHERE {where}) a;"))
+        "SELECT COALESCE(json_agg(a ORDER BY a.name), '[]') FROM (SELECT id, name, type, currency, "
+        f"closing_day, payment_due_day, archived_at FROM accounts WHERE {where}) a;"))
     print(json.dumps(rows, ensure_ascii=False, indent=1, default=str))
 
 

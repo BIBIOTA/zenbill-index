@@ -58,6 +58,8 @@ def map_candidate(bank_id, candidate, accounts, hints):
         and account["currency"] == hint["currency"]
         and account.get("type") == "CREDIT"
         and account.get("archived_at") is None
+        and type(account.get("closing_day")) is int
+        and 1 <= account["closing_day"] <= 31
     ]
     account = _require_one(eligible, bank_id, "active CREDIT account")
     return MappedCandidate(

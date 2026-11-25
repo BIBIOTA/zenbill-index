@@ -1,10 +1,13 @@
 import importlib.util
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 
@@ -28,6 +31,23 @@ def entry(**overrides):
     }
     value.update(overrides)
     return value
+
+
+class AccountsProjectionTest(unittest.TestCase):
+    def test_active_credit_projection_includes_mapper_eligibility_fields(self):
+        output = io.StringIO()
+        args = SimpleNamespace(name=None, db="zenbill_prod")
+        with mock.patch.object(statement, "psql_json", return_value=[]) as query:
+            with redirect_stdout(output):
+                statement.cmd_accounts(args)
+
+        sql = query.call_args.args[1]
+        self.assertIn(
+            "SELECT id, name, type, currency, closing_day, payment_due_day, archived_at "
+            "FROM accounts",
+            sql,
+        )
+        self.assertIn("type = 'CREDIT' AND archived_at IS NULL", sql)
 
 
 class BatchPayloadTest(unittest.TestCase):

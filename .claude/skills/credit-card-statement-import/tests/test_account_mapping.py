@@ -48,6 +48,7 @@ class AccountMappingTest(unittest.TestCase):
             account("00000000-0000-0000-0000-000000000001", "國泰 Cube", "TWD"),
             account("00000000-0000-0000-0000-000000000002", "國泰台塑", "TWD"),
         ]
+        accounts[0]["archived_at"] = None
 
         mapped = map_candidate("cathay", parsed, accounts, self.HINTS)
 
@@ -137,6 +138,16 @@ class AccountMappingTest(unittest.TestCase):
             map_candidate("cathay", parsed, [untyped], self.HINTS)
 
         self.assertEqual(raised.exception.code, "ACCOUNT_MAPPING_MISSING")
+
+    def test_account_closing_day_must_be_an_integer_from_1_to_31(self):
+        parsed = candidate(currency="TWD", card_last4="1234", card_name_hint="Cube")
+        for closing_day in (None, True, 0, 32):
+            with self.subTest(closing_day=closing_day):
+                invalid = account(name="國泰 Cube")
+                invalid["closing_day"] = closing_day
+                with self.assertRaises(AccountMappingError) as raised:
+                    map_candidate("cathay", parsed, [invalid], self.HINTS)
+                self.assertEqual(raised.exception.code, "ACCOUNT_MAPPING_MISSING")
 
 
 if __name__ == "__main__":

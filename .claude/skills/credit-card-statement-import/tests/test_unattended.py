@@ -202,11 +202,30 @@ class BankConfigTest(unittest.TestCase):
         invalid["cathay"]["account_hints"][0]["card_name_aliases"] = ["Cube", "cube"]
         cases.append(("aliases", invalid))
 
+        invalid = deepcopy(unattended.load_banks())
+        invalid["cathay"]["account_hints"].append(
+            deepcopy(invalid["cathay"]["account_hints"][0])
+        )
+        cases.append(("account names", invalid))
+
         for label, banks in cases:
             with self.subTest(label=label):
                 with self.assertRaises(unattended.UnattendedError) as raised:
                     unattended.validate_bank_config(banks)
                 self.assertEqual(raised.exception.code, "BANK_CONFIG_INVALID")
+
+    def test_config_uniqueness_is_scoped_by_currency(self):
+        banks = deepcopy(unattended.load_banks())
+        original = banks["cathay"]["account_hints"][0]
+        original["card_name_aliases"] = ["Cube"]
+        banks["cathay"]["account_hints"].append({
+            "account_name": original["account_name"],
+            "currency": "JPY",
+            "card_last4": None,
+            "card_name_aliases": ["cube"],
+        })
+
+        unattended.validate_bank_config(banks)
 
     def test_ctbc_statement_matching_stays_disabled_until_a_card_header_is_observed(self):
         banks = unattended.load_banks()
