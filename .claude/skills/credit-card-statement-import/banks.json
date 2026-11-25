@@ -1,15 +1,15 @@
 {
   "ctbc": {
     "display_name": "中國信託",
-    "sender_addresses": [],
-    "subject_patterns": [],
+    "sender_addresses": ["ebill@estats.ctbcbank.com"],
+    "subject_patterns": ["^中國信託信用卡電子帳單 [0-9]{5}$"],
     "password_strategy": "identity_full_upper",
     "effective_from": null,
     "account_hints": [
       {"account_name": "中信英雄聯盟信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
       {"account_name": "中國信託Line Pay鼎極卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
-      {"account_name": "中國信託Uniopen聯名卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
-      {"account_name": "中華電信聯名卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+      {"account_name": "中國信託Uniopen聯名卡", "currency": "TWD", "card_last4": "0201", "card_name_aliases": []},
+      {"account_name": "中華電信聯名卡", "currency": "TWD", "card_last4": "0202", "card_name_aliases": []}
     ]
   },
   "mega": {

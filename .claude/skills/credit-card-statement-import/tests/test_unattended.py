@@ -112,6 +112,7 @@ class BankConfigTest(unittest.TestCase):
     }
 
     HEADER_CASES = [
+        ("ebill@estats.ctbcbank.com", "中國信託信用卡電子帳單 11511", "ctbc"),
         ("billhunter@billhunter.megabank.com.tw", "兆豐銀行_信用卡對帳單115年7月24日", "mega"),
         ("webmaster@bhurecv.taishinbank.com.tw", "台新信用卡電子帳單 2026年10月", "taishin"),
         ("service@pxbillrc01.cathaybk.com.tw", "國泰世華銀行信用卡2026年10月電子帳單", "cathay"),
@@ -179,6 +180,8 @@ class BankConfigTest(unittest.TestCase):
     # Last-4 printed on 2026-11 (and earlier) statements, confirmed by the user.
     # 玉山熊本熊 and 永豐幣倍 are one physical card split into two currency accounts.
     CONFIRMED_CARD_LAST4 = {
+        "中國信託Uniopen聯名卡": "0201",
+        "中華電信聯名卡": "0202",
         "國泰cube信用卡": "0301",
         "永豐Sports信用卡": "0401",
         "永豐幣倍卡": "0402",
@@ -277,10 +280,19 @@ class BankConfigTest(unittest.TestCase):
 
         unattended.validate_bank_config(banks)
 
-    def test_ctbc_statement_matching_stays_disabled_until_a_card_header_is_observed(self):
+    def test_ctbc_matches_observed_credit_card_header_only(self):
         banks = unattended.load_banks()
-        self.assertEqual(banks["ctbc"]["sender_addresses"], [])
-        self.assertEqual(banks["ctbc"]["subject_patterns"], [])
+        self.assertEqual(
+            banks["ctbc"]["sender_addresses"],
+            ["ebill@estats.ctbcbank.com"],
+        )
+        self.assertEqual(
+            unattended.match_bank(
+                '"中國信託銀行" <ebill@estats.ctbcbank.com>',
+                "中國信託信用卡電子帳單 11511",
+            ),
+            "ctbc",
+        )
 
     def test_real_statement_headers_match_one_bank(self):
         for sender, subject, expected in self.HEADER_CASES:
@@ -678,7 +690,7 @@ class SkillContractTest(unittest.TestCase):
             "PDF_PASSWORD_REJECTED",
             "zenbill.credit-card-statement.<bank>",
             "不會自動刪除",
-            "中信目前停用郵件匹配",
+            "中信信用卡帳單只接受精確主旨",
             "--part-id \"$PART_ID\"",
             "不得用 `attachmentId` 當識別",
         ]
