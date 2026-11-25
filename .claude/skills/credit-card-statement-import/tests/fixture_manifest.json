@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "fixtures": [
+    {
+      "bank_id": "cathay",
+      "layout_id": "synthetic_quarantine_v1",
+      "parser_version": "0",
+      "text": "cathay/synthetic_quarantine_v1.txt",
+      "expected": "cathay/synthetic_quarantine_v1.expected.json",
+      "verified_real_layout": false,
+      "contract_enabled": false
+    },
+    {
+      "bank_id": "ctbc",
+      "layout_id": "synthetic_quarantine_v1",
+      "parser_version": "0",
+      "text": "ctbc/synthetic_quarantine_v1.txt",
+      "expected": "ctbc/synthetic_quarantine_v1.expected.json",
+      "verified_real_layout": false,
+      "contract_enabled": false
+    },
+    {
+      "bank_id": "dbs",
+      "layout_id": "synthetic_quarantine_v1",
+      "parser_version": "0",
+      "text": "dbs/synthetic_quarantine_v1.txt",
+      "expected": "dbs/synthetic_quarantine_v1.expected.json",
+      "verified_real_layout": false,
+      "contract_enabled": false
+    },
+    {
+      "bank_id": "esun",
+      "layout_id": "synthetic_quarantine_v1",
+      "parser_version": "0",
+      "text": "esun/synthetic_quarantine_v1.txt",
+      "expected": "esun/synthetic_quarantine_v1.expected.json",
+      "verified_real_layout": false,
+      "contract_enabled": false
+    },
+    {
+      "bank_id": "fubon",
+      "layout_id": "synthetic_quarantine_v1",
+      "parser_version": "0",
+      "text": "fubon/synthetic_quarantine_v1.txt",
+      "expected": "fubon/synthetic_quarantine_v1.expected.json",
+      "verified_real_layout": false,
+      "contract_enabled": false
+    },
+    {
+      "bank_id": "hncb",
+      "layout_id": "synthetic_quarantine_v1",
+      "parser_version": "0",
+      "text": "hncb/synthetic_quarantine_v1.txt",
+      "expected": "hncb/synthetic_quarantine_v1.expected.json",
+      "verified_real_layout": false,
+      "contract_enabled": false
+    },
+    {
+      "bank_id": "mega",
+      "layout_id": "synthetic_quarantine_v1",
+      "parser_version": "0",
+      "text": "mega/synthetic_quarantine_v1.txt",
+      "expected": "mega/synthetic_quarantine_v1.expected.json",
+      "verified_real_layout": false,
+      "contract_enabled": false
+    },
+    {
+      "bank_id": "sinopac",
+      "layout_id": "synthetic_quarantine_v1",
+      "parser_version": "0",
+      "text": "sinopac/synthetic_quarantine_v1.txt",
+      "expected": "sinopac/synthetic_quarantine_v1.expected.json",
+      "verified_real_layout": false,
+      "contract_enabled": false
+    },
+    {
+      "bank_id": "taishin",
+      "layout_id": "synthetic_quarantine_v1",
+      "parser_version": "0",
+      "text": "taishin/synthetic_quarantine_v1.txt",
+      "expected": "taishin/synthetic_quarantine_v1.expected.json",
+      "verified_real_layout": false,
+      "contract_enabled": false
+    },
+    {
+      "bank_id": "ubot",
+      "layout_id": "synthetic_quarantine_v1",
+      "parser_version": "0",
+      "text": "ubot/synthetic_quarantine_v1.txt",
+      "expected": "ubot/synthetic_quarantine_v1.expected.json",
+      "verified_real_layout": false,
+      "contract_enabled": false
+    }
+  ]
+}
