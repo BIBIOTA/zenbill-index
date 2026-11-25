@@ -1,6 +1,7 @@
 """Explicit bank parser registry without fallback parser selection."""
 
 from .base import ParserError
+from . import ctbc
 
 
 BANK_PARSERS = {
@@ -18,6 +19,7 @@ BANK_PARSERS = {
         "hncb",
     )
 }
+BANK_PARSERS["ctbc"] = ctbc
 
 
 class RegistryError(ParserError):

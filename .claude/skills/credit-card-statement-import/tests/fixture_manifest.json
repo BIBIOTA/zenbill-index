@@ -17,7 +17,7 @@
       "text": "ctbc/synthetic_quarantine_v1.txt",
       "expected": "ctbc/synthetic_quarantine_v1.expected.json",
       "verified_real_layout": false,
-      "contract_enabled": false
+      "contract_enabled": true
     },
     {
       "bank_id": "dbs",

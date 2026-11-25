@@ -7,7 +7,12 @@ from .base import Evidence, ParserError
 
 
 _LONG_DIGIT_RUN = re.compile(r"\d{5,}")
-_GROUPED_LONG_IDENTIFIER = re.compile(r"(?<!\d)(?:\d{4}[ -]){2,}\d{4}(?!\d)")
+GROUPED_IDENTIFIER_CANDIDATE = re.compile(
+    r"(?<!\d)(?:"
+    r"\d{1,8}(?:(?:[^\S\r\n])+\d{1,8})+"
+    r"|\d{1,8}(?:[-‐‑‒–—−./]+\d{1,8})+"
+    r")(?!\d)"
+)
 
 
 def split_pages(text: str) -> Tuple[Tuple[str, ...], ...]:
@@ -31,9 +36,26 @@ def _mask_digit_run(match: re.Match) -> str:
     return ("*" * (len(digits) - 4)) + digits[-4:]
 
 
+def is_grouped_identifier(value: str) -> bool:
+    return (
+        GROUPED_IDENTIFIER_CANDIDATE.fullmatch(value) is not None
+        and sum(character.isdigit() for character in value) >= 12
+    )
+
+
 def _mask_grouped_identifier(match: re.Match) -> str:
-    digits = re.sub(r"\D", "", match.group(0))
+    if not is_grouped_identifier(match.group(0)):
+        return match.group(0)
+    digits = "".join(
+        character for character in match.group(0) if character.isdigit()
+    )
     return ("*" * (len(digits) - 4)) + digits[-4:]
+
+
+def mask_grouped_identifiers(text: str) -> str:
+    """Mask identifier-like grouped digits without conflating adjacent values."""
+
+    return GROUPED_IDENTIFIER_CANDIDATE.sub(_mask_grouped_identifier, text)
 
 
 def make_evidence(
@@ -48,7 +70,7 @@ def make_evidence(
 ) -> Evidence:
     """Create bounded evidence without retaining long identifying numbers."""
 
-    masked = _GROUPED_LONG_IDENTIFIER.sub(_mask_grouped_identifier, snippet)
+    masked = mask_grouped_identifiers(snippet)
     masked = _LONG_DIGIT_RUN.sub(_mask_digit_run, masked)
     return Evidence(
         page=page,

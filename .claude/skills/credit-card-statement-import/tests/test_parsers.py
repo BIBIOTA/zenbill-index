@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -56,6 +55,30 @@ def _serialize_contract(value):
     return value
 
 
+def _assert_contract_policy(item, expected):
+    if (
+        item["contract_enabled"]
+        and expected["ok"]
+        and not item["verified_real_layout"]
+    ):
+        raise AssertionError(
+            "successful executable contracts require verified real layout provenance"
+        )
+
+
+def _execute_parser_contract(parser, text, item):
+    try:
+        return {"ok": True, **_serialize_contract(parser.parse(text))}
+    except ParserError as error:
+        return {
+            "ok": False,
+            "bank_id": item["bank_id"],
+            "layout_id": item["layout_id"],
+            "parser_version": item["parser_version"],
+            "error_code": error.code,
+        }
+
+
 class ParserContractTest(unittest.TestCase):
     def test_unique_value_rejects_multiple_distinct_candidates(self):
         with self.assertRaises(ParserError) as raised:
@@ -75,7 +98,13 @@ class ParserContractTest(unittest.TestCase):
         self.assertIn("************3456", evidence.snippet)
 
     def test_evidence_masks_spaced_and_hyphenated_identifiers(self):
-        for identifier in ("1234 5678 9012 3456", "1234-5678-9012-3456"):
+        for identifier in (
+            "1234 5678 9012 3456",
+            "1234\u00a05678\u00a09012\u00a03456",
+            "1234\t5678\t9012\t3456",
+            "1234-5678-9012-3456",
+            "1234–5678–9012–3456",
+        ):
             with self.subTest(identifier=identifier):
                 evidence = common.make_evidence(
                     1, 4, 4, "信用卡號", f"信用卡號 {identifier}"
@@ -138,13 +167,36 @@ class FixtureCorpusTest(unittest.TestCase):
             with self.subTest(bank_id=item["bank_id"]):
                 self.assertIs(type(item["verified_real_layout"]), bool)
                 self.assertIs(type(item["contract_enabled"]), bool)
-                if item["contract_enabled"]:
-                    self.assertTrue(item["verified_real_layout"])
+                expected = json.loads(
+                    (FIXTURES_DIR / item["expected"]).read_text(encoding="utf-8")
+                )
+                _assert_contract_policy(item, expected)
         ctbc = next(
             item for item in self.manifest["fixtures"] if item["bank_id"] == "ctbc"
         )
         self.assertFalse(ctbc["verified_real_layout"])
-        self.assertFalse(ctbc["contract_enabled"])
+        self.assertTrue(ctbc["contract_enabled"])
+
+    def test_ctbc_synthetic_unknown_layout_contract_executes_actual_parser(self):
+        item = next(
+            item for item in self.manifest["fixtures"] if item["bank_id"] == "ctbc"
+        )
+        text = (FIXTURES_DIR / item["text"]).read_text(encoding="utf-8")
+        expected = json.loads(
+            (FIXTURES_DIR / item["expected"]).read_text(encoding="utf-8")
+        )
+
+        self.assertEqual(
+            _execute_parser_contract(get_parser("ctbc"), text, item), expected
+        )
+
+    def test_successful_executable_contract_requires_verified_real_provenance(self):
+        item = {
+            "contract_enabled": True,
+            "verified_real_layout": False,
+        }
+        with self.assertRaisesRegex(AssertionError, "verified real layout"):
+            _assert_contract_policy(item, {"ok": True})
 
     def test_expected_json_has_stable_parser_contract_schema(self):
         for item in self.manifest["fixtures"]:
@@ -183,33 +235,41 @@ class FixtureCorpusTest(unittest.TestCase):
             grouped_identifiers = (
                 match.group(0)
                 for match in sanitize_fixture.GROUPED_DIGITS.finditer(text)
-                if 12 <= sum(character.isdigit() for character in match.group(0)) <= 19
+                if sanitize_fixture.is_grouped_identifier(match.group(0))
             )
             self.assertEqual(list(grouped_identifiers), [])
 
     def test_shared_grouped_identifier_detector_covers_safe_separators(self):
         for identifier in (
             "1234 5678 9012 3456",
+            "1234\u00a05678\u00a09012\u00a03456",
+            "1234\t5678\t9012\t3456",
             "1234-5678-9012-3456",
+            "1234–5678–9012–3456",
             "1234/5678/9012/3456",
             "1234.5678.9012.3456",
+            "12345678-90123456",
         ):
             with self.subTest(identifier=identifier):
                 match = sanitize_fixture.GROUPED_DIGITS.fullmatch(identifier)
                 self.assertIsNotNone(match)
+                self.assertTrue(
+                    sanitize_fixture.is_grouped_identifier(match.group(0))
+                )
                 self.assertEqual(
                     sum(character.isdigit() for character in match.group(0)), 16
                 )
 
     def test_table_driven_parser_contract(self):
         critical_fields = {"amount_due", "statement_date", "currency"}
-        unsafe_digits = re.compile(r"(?<!\d)\d{5,19}(?!\d)")
+        unsafe_digits = sanitize_fixture.LONG_DIGITS
         for item in self.manifest["fixtures"]:
             text = (FIXTURES_DIR / item["text"]).read_text(encoding="utf-8")
             expected = json.loads(
                 (FIXTURES_DIR / item["expected"]).read_text(encoding="utf-8")
             )
             with self.subTest(bank_id=item["bank_id"]):
+                _assert_contract_policy(item, expected)
                 if not item["contract_enabled"]:
                     self.assertFalse(expected["ok"])
                     self.assertEqual(expected["error_code"], "UNKNOWN_LAYOUT")
@@ -219,25 +279,23 @@ class FixtureCorpusTest(unittest.TestCase):
                     continue
 
                 parser = get_parser(item["bank_id"])
-                try:
-                    actual = {
-                        "ok": True,
-                        **_serialize_contract(parser.parse(text)),
-                    }
-                except ParserError as error:
-                    actual = {
-                        "ok": False,
-                        "bank_id": item["bank_id"],
-                        "layout_id": item["layout_id"],
-                        "parser_version": item["parser_version"],
-                        "error_code": error.code,
-                    }
+                actual = _execute_parser_contract(parser, text, item)
                 self.assertEqual(actual, expected)
                 if actual["ok"]:
                     for candidate in actual["candidates"]:
                         self.assertTrue(critical_fields <= candidate["evidence"].keys())
                         for evidence in candidate["evidence"].values():
                             self.assertIsNone(unsafe_digits.search(evidence["snippet"]))
+                            grouped_identifiers = (
+                                match.group(0)
+                                for match in sanitize_fixture.GROUPED_DIGITS.finditer(
+                                    evidence["snippet"]
+                                )
+                                if sanitize_fixture.is_grouped_identifier(
+                                    match.group(0)
+                                )
+                            )
+                            self.assertEqual(list(grouped_identifiers), [])
 
 
 class SanitizeFixtureCliTest(unittest.TestCase):
@@ -283,9 +341,14 @@ class SanitizeFixtureCliTest(unittest.TestCase):
 
     def test_grouped_card_number_is_masked_preserving_only_last_four(self):
         for identifier in (
+            "1234 5678 9012 3456",
+            "1234\u00a05678\u00a09012\u00a03456",
+            "1234\t5678\t9012\t3456",
             "1234-5678-9012-3456",
+            "1234–5678–9012–3456",
             "1234/5678/9012/3456",
             "1234.5678.9012.3456",
+            "12345678-90123456",
         ):
             with self.subTest(identifier=identifier):
                 with tempfile.TemporaryDirectory() as directory:
@@ -305,12 +368,33 @@ class SanitizeFixtureCliTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source.txt"
             output = Path(directory) / "sanitized.txt"
-            source.write_text("識別碼 1-2-3-4-5678\n", encoding="utf-8")
+            source.write_text("識別碼 12-345-6789-0123-4567\n", encoding="utf-8")
 
             result = self.run_cli("--input", source, "--output", output)
 
             self.assertEqual(result.returncode, 0)
-            self.assertEqual(output.read_text(encoding="utf-8"), "識別碼 ****5678\n")
+            self.assertEqual(
+                output.read_text(encoding="utf-8"), "識別碼 *************4567\n"
+            )
+
+    def test_dates_and_decimal_amounts_are_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.txt"
+            output = Path(directory) / "sanitized.txt"
+            original = (
+                "結帳日期 2040-01-15\n"
+                "民國日期 129/01/15\n"
+                "本期應繳 TWD 1,234.56\n"
+                "小計 1234.56\n"
+                "大額 TWD 12345.67\n"
+                "同列資料 2040-01-15 1234.56\n"
+            )
+            source.write_text(original, encoding="utf-8")
+
+            result = self.run_cli("--input", source, "--output", output)
+
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(output.read_text(encoding="utf-8"), original)
 
     def test_residual_sensitive_data_is_refused_without_leaking_source(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -427,6 +511,74 @@ class SanitizeFixtureCliTest(unittest.TestCase):
                 json.loads(result.stdout),
                 {"ok": False, "error_code": "UNSUPPORTED_INPUT"},
             )
+            self.assertFalse(output.exists())
+
+    def test_renamed_pdf_magic_is_refused_without_decoding_or_leaking(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "statement.txt"
+            output = Path(directory) / "sanitized.txt"
+            source.write_bytes(b"%PDF-\xff\xfe private payload")
+
+            result = self.run_cli("--input", source, "--output", output)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(
+                json.loads(result.stdout),
+                {"ok": False, "error_code": "UNSUPPORTED_INPUT"},
+            )
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn("private payload", result.stdout + result.stderr)
+            self.assertFalse(output.exists())
+
+    def test_renamed_pdf_magic_after_bom_is_refused_before_decoding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "statement.txt"
+            output = Path(directory) / "sanitized.txt"
+            source.write_bytes(b"\xef\xbb\xbf%PDF-\xff private payload")
+
+            result = self.run_cli("--input", source, "--output", output)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(
+                json.loads(result.stdout),
+                {"ok": False, "error_code": "UNSUPPORTED_INPUT"},
+            )
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn("private payload", result.stdout + result.stderr)
+            self.assertFalse(output.exists())
+
+    def test_symlink_input_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target.txt"
+            source = Path(directory) / "statement.txt"
+            output = Path(directory) / "sanitized.txt"
+            target.write_text("safe input\n", encoding="utf-8")
+            source.symlink_to(target)
+
+            result = self.run_cli("--input", source, "--output", output)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(
+                json.loads(result.stdout),
+                {"ok": False, "error_code": "SYMLINK_INPUT_REFUSED"},
+            )
+            self.assertEqual(result.stderr, "")
+            self.assertFalse(output.exists())
+
+    def test_directory_input_is_normalized_to_input_read_failed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "statement.txt"
+            output = Path(directory) / "sanitized.txt"
+            source.mkdir()
+
+            result = self.run_cli("--input", source, "--output", output)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(
+                json.loads(result.stdout),
+                {"ok": False, "error_code": "INPUT_READ_FAILED"},
+            )
+            self.assertEqual(result.stderr, "")
             self.assertFalse(output.exists())
 
 

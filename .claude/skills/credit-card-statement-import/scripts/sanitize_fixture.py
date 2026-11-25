@@ -2,6 +2,7 @@
 """Create a repository-safe text fixture from caller-supplied extracted text."""
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -9,9 +10,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+from parsers import common
 
-GROUPED_DIGITS = re.compile(r"(?<!\d)(?:\d{1,4}[- ./]+){1,10}\d{1,4}(?!\d)")
-LONG_DIGITS = re.compile(r"(?<!\d)\d{5,}(?!\d)")
+GROUPED_DIGITS = common.GROUPED_IDENTIFIER_CANDIDATE
+LONG_DIGITS = re.compile(
+    r"(?<!\d)(?:\d{12,}(?!\d)|\d{5,11}(?!\d|\.\d{1,2}(?!\d)))"
+)
 RESIDUAL_SENSITIVE_PATTERNS = (
     re.compile(r"(?i)\b[A-Z][12]\d{8}\b"),
     re.compile(r"(?i)\b[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b"),
@@ -29,7 +33,6 @@ RESIDUAL_SENSITIVE_PATTERNS = (
         r"(?i)\b\d{1,6}\s+(?:[A-Z][A-Z.'-]*\s+){0,5}"
         r"(?:Street|St|Road|Rd|Avenue|Ave|Boulevard|Blvd|Lane|Ln|Drive|Dr|Way)\b"
     ),
-    re.compile(r"(?<!\d)(?:\d{4}[ -]){3}\d{4}(?!\d)"),
 )
 
 
@@ -71,10 +74,14 @@ def _mask_identifier(match):
     return ("*" * (len(digits) - 4)) + digits[-4:]
 
 
+def is_grouped_identifier(value):
+    return common.is_grouped_identifier(value)
+
+
 def sanitize(text, replacements):
     for old, token in replacements:
         text = text.replace(old, token)
-    text = GROUPED_DIGITS.sub(_mask_identifier, text)
+    text = common.mask_grouped_identifiers(text)
     text = LONG_DIGITS.sub(_mask_identifier, text)
     if any(pattern.search(text) for pattern in RESIDUAL_SENSITIVE_PATTERNS):
         raise SafeCliError("SENSITIVE_DATA_REMAINS")
@@ -100,7 +107,6 @@ def _write_atomic(output_path, text):
             raise SafeCliError("OUTPUT_EXISTS") from error
         temporary_path.unlink()
         temporary_path = None
-        os.chmod(output_path, 0o600)
     except OSError as error:
         raise SafeCliError("OUTPUT_WRITE_FAILED") from error
     finally:
@@ -115,6 +121,8 @@ def run(argv):
     args = _parse_args(argv)
     input_path = Path(args.input)
     output_path = Path(args.output)
+    if input_path.is_symlink():
+        raise SafeCliError("SYMLINK_INPUT_REFUSED")
     if input_path.suffix.lower() == ".pdf":
         raise SafeCliError("UNSUPPORTED_INPUT")
     if input_path.resolve() == output_path.resolve():
@@ -122,8 +130,20 @@ def run(argv):
     if output_path.exists():
         raise SafeCliError("OUTPUT_EXISTS")
     replacements = _parse_replacements(args.replace)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        source_text = input_path.read_text(encoding="utf-8")
+        descriptor = os.open(input_path, flags)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise SafeCliError("SYMLINK_INPUT_REFUSED") from error
+        raise SafeCliError("INPUT_READ_FAILED") from error
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            prefix = handle.read(1024)
+            if b"%PDF-" in prefix:
+                raise SafeCliError("UNSUPPORTED_INPUT")
+            source_bytes = prefix + handle.read()
+        source_text = source_bytes.decode("utf-8")
     except (OSError, UnicodeError) as error:
         raise SafeCliError("INPUT_READ_FAILED") from error
     sanitized = sanitize(source_text, replacements)
