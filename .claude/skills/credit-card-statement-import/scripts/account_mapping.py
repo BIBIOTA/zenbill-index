@@ -56,7 +56,7 @@ def map_candidate(bank_id, candidate, accounts, hints):
         account for account in accounts
         if account["name"] == hint["account_name"]
         and account["currency"] == hint["currency"]
-        and account.get("type", "CREDIT") == "CREDIT"
+        and account.get("type") == "CREDIT"
         and account.get("archived_at") is None
     ]
     account = _require_one(eligible, bank_id, "active CREDIT account")

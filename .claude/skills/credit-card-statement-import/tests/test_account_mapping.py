@@ -128,6 +128,16 @@ class AccountMappingTest(unittest.TestCase):
                     map_candidate("cathay", parsed, [ineligible], self.HINTS)
                 self.assertEqual(raised.exception.code, "ACCOUNT_MAPPING_MISSING")
 
+    def test_account_missing_explicit_credit_type_is_not_eligible(self):
+        parsed = candidate(currency="TWD", card_last4="1234", card_name_hint="Cube")
+        untyped = account(name="國泰 Cube")
+        del untyped["type"]
+
+        with self.assertRaises(AccountMappingError) as raised:
+            map_candidate("cathay", parsed, [untyped], self.HINTS)
+
+        self.assertEqual(raised.exception.code, "ACCOUNT_MAPPING_MISSING")
+
 
 if __name__ == "__main__":
     unittest.main()
