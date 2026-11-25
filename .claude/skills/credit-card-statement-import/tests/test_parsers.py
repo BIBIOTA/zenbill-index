@@ -30,6 +30,7 @@ EXPECTED_BANK_IDS = {
 }
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+import sanitize_fixture
 from parsers import common
 from parsers.base import Evidence, ParserError, StatementCandidate
 from parsers.registry import RegistryError, get_parser
@@ -163,30 +164,42 @@ class FixtureCorpusTest(unittest.TestCase):
                     self.assertIsInstance(expected["error_code"], str)
 
     def test_fixture_corpus_contains_no_sensitive_identifiers_or_contact_data(self):
-        forbidden = {
-            "long digit run": re.compile(r"(?<!\d)\d{5,19}(?!\d)"),
-            "grouped card number": re.compile(
-                r"(?<!\d)(?:\d{4}[ -]){3}\d{4}(?!\d)"
+        forbidden = (
+            ("long digit run", sanitize_fixture.LONG_DIGITS),
+            *(
+                (f"residual sensitive pattern {index}", pattern)
+                for index, pattern in enumerate(
+                    sanitize_fixture.RESIDUAL_SENSITIVE_PATTERNS, start=1
+                )
             ),
-            "identity number": re.compile(r"(?i)\b[A-Z][12]\d{8}\b"),
-            "email": re.compile(r"(?i)\b[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b"),
-            "address": re.compile(r"(?:地址|住址)\s*[:：]?\s*\S+"),
-            "unlabelled address": re.compile(
-                r"(?:臺北|台北|新北|桃園|臺中|台中|臺南|台南|高雄|基隆|新竹|"
-                r"嘉義|彰化|苗栗|南投|雲林|屏東|宜蘭|花蓮|臺東|台東|澎湖|"
-                r"金門|連江)[市縣].{0,40}(?:路|街|大道|巷|弄).{0,20}(?:號|樓)"
-            ),
-            "English address": re.compile(
-                r"(?i)\b(?:address|residence)\s*[:：]\s*\S+"
-            ),
-        }
+        )
         for path in FIXTURES_DIR.rglob("*"):
             if not path.is_file():
                 continue
             text = path.read_text(encoding="utf-8")
-            for label, pattern in forbidden.items():
+            for label, pattern in forbidden:
                 with self.subTest(path=path.relative_to(FIXTURES_DIR), pattern=label):
                     self.assertIsNone(pattern.search(text))
+            grouped_identifiers = (
+                match.group(0)
+                for match in sanitize_fixture.GROUPED_DIGITS.finditer(text)
+                if 12 <= sum(character.isdigit() for character in match.group(0)) <= 19
+            )
+            self.assertEqual(list(grouped_identifiers), [])
+
+    def test_shared_grouped_identifier_detector_covers_safe_separators(self):
+        for identifier in (
+            "1234 5678 9012 3456",
+            "1234-5678-9012-3456",
+            "1234/5678/9012/3456",
+            "1234.5678.9012.3456",
+        ):
+            with self.subTest(identifier=identifier):
+                match = sanitize_fixture.GROUPED_DIGITS.fullmatch(identifier)
+                self.assertIsNotNone(match)
+                self.assertEqual(
+                    sum(character.isdigit() for character in match.group(0)), 16
+                )
 
     def test_table_driven_parser_contract(self):
         critical_fields = {"amount_due", "statement_date", "currency"}
@@ -269,15 +282,24 @@ class SanitizeFixtureCliTest(unittest.TestCase):
             self.assertEqual(os.stat(output).st_mode & 0o777, 0o600)
 
     def test_grouped_card_number_is_masked_preserving_only_last_four(self):
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "source.txt"
-            output = Path(directory) / "sanitized.txt"
-            source.write_text("卡號 1234-5678-9012-3456\n", encoding="utf-8")
+        for identifier in (
+            "1234-5678-9012-3456",
+            "1234/5678/9012/3456",
+            "1234.5678.9012.3456",
+        ):
+            with self.subTest(identifier=identifier):
+                with tempfile.TemporaryDirectory() as directory:
+                    source = Path(directory) / "source.txt"
+                    output = Path(directory) / "sanitized.txt"
+                    source.write_text(f"卡號 {identifier}\n", encoding="utf-8")
 
-            result = self.run_cli("--input", source, "--output", output)
+                    result = self.run_cli("--input", source, "--output", output)
 
-            self.assertEqual(result.returncode, 0)
-            self.assertEqual(output.read_text(encoding="utf-8"), "卡號 ************3456\n")
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(
+                        output.read_text(encoding="utf-8"),
+                        "卡號 ************3456\n",
+                    )
 
     def test_irregular_grouped_identifier_is_fully_masked(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -323,6 +345,24 @@ class SanitizeFixtureCliTest(unittest.TestCase):
             )
             self.assertFalse(output.exists())
 
+    def test_english_statement_recipient_address_is_refused_without_leaking(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.txt"
+            output = Path(directory) / "sanitized.txt"
+            sensitive_address = "Statement recipient: 123 Main Street, Taipei"
+            source.write_text(sensitive_address + "\n", encoding="utf-8")
+
+            result = self.run_cli("--input", source, "--output", output)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(
+                json.loads(result.stdout),
+                {"ok": False, "error_code": "SENSITIVE_DATA_REMAINS"},
+            )
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn(sensitive_address, result.stdout + result.stderr)
+            self.assertFalse(output.exists())
+
     def test_invalid_replacement_does_not_echo_sensitive_old_value(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source.txt"
@@ -355,6 +395,24 @@ class SanitizeFixtureCliTest(unittest.TestCase):
                 {"ok": False, "error_code": "SOURCE_OVERWRITE_REFUSED"},
             )
             self.assertEqual(source.read_text(encoding="utf-8"), original)
+
+    def test_existing_output_is_refused_and_sentinel_is_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.txt"
+            output = Path(directory) / "sanitized.txt"
+            sentinel = "existing sentinel\n"
+            source.write_text("safe input\n", encoding="utf-8")
+            output.write_text(sentinel, encoding="utf-8")
+
+            result = self.run_cli("--input", source, "--output", output)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(
+                json.loads(result.stdout),
+                {"ok": False, "error_code": "OUTPUT_EXISTS"},
+            )
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(output.read_text(encoding="utf-8"), sentinel)
 
     def test_pdf_input_is_refused_without_being_read(self):
         with tempfile.TemporaryDirectory() as directory:

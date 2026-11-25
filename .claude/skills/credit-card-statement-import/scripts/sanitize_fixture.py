@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 
-GROUPED_DIGITS = re.compile(r"(?<!\d)(?:\d{1,4}[ -]+){1,10}\d{1,4}(?!\d)")
+GROUPED_DIGITS = re.compile(r"(?<!\d)(?:\d{1,4}[- ./]+){1,10}\d{1,4}(?!\d)")
 LONG_DIGITS = re.compile(r"(?<!\d)\d{5,}(?!\d)")
 RESIDUAL_SENSITIVE_PATTERNS = (
     re.compile(r"(?i)\b[A-Z][12]\d{8}\b"),
@@ -21,7 +21,14 @@ RESIDUAL_SENSITIVE_PATTERNS = (
         r"彰化|苗栗|南投|雲林|屏東|宜蘭|花蓮|臺東|台東|澎湖|金門|連江)"
         r"[市縣].{0,40}(?:路|街|大道|巷|弄).{0,20}(?:號|樓)"
     ),
-    re.compile(r"(?i)\b(?:address|residence)\s*[:：]\s*\S+"),
+    re.compile(
+        r"(?i)\b(?:statement recipient|mailing address|billing address|address|"
+        r"residence)\s*[:：]\s*[^\r\n]+"
+    ),
+    re.compile(
+        r"(?i)\b\d{1,6}\s+(?:[A-Z][A-Z.'-]*\s+){0,5}"
+        r"(?:Street|St|Road|Rd|Avenue|Ave|Boulevard|Blvd|Lane|Ln|Drive|Dr|Way)\b"
+    ),
     re.compile(r"(?<!\d)(?:\d{4}[ -]){3}\d{4}(?!\d)"),
 )
 
@@ -87,7 +94,11 @@ def _write_atomic(output_path, text):
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(str(temporary_path), str(output_path))
+        try:
+            os.link(str(temporary_path), str(output_path))
+        except FileExistsError as error:
+            raise SafeCliError("OUTPUT_EXISTS") from error
+        temporary_path.unlink()
         temporary_path = None
         os.chmod(output_path, 0o600)
     except OSError as error:
@@ -108,6 +119,8 @@ def run(argv):
         raise SafeCliError("UNSUPPORTED_INPUT")
     if input_path.resolve() == output_path.resolve():
         raise SafeCliError("SOURCE_OVERWRITE_REFUSED")
+    if output_path.exists():
+        raise SafeCliError("OUTPUT_EXISTS")
     replacements = _parse_replacements(args.replace)
     try:
         source_text = input_path.read_text(encoding="utf-8")
