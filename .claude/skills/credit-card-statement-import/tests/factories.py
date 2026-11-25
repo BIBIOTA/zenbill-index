@@ -10,7 +10,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from parsers.base import Evidence, StatementCandidate, StatementEnvelope
+from statement_types import Evidence, StatementCandidate
 
 
 def candidate(**changes):
@@ -45,26 +45,9 @@ def account(
     }
 
 
-def envelope(**changes):
-    values = {
-        "bank_id": "testbank",
-        "parser_version": "1",
-        "layout_id": "test-v1",
-        "candidates": (candidate(),),
-    }
-    values.update(changes)
-    return StatementEnvelope(**values)
-
 
 def mapped_candidate(**changes):
-    """Build Task 2's type lazily, keeping this module importable in Task 1."""
-
-    try:
-        from account_mapping import MappedCandidate
-    except ModuleNotFoundError as error:
-        if error.name != "account_mapping":
-            raise
-        raise RuntimeError("MappedCandidate is unavailable until Task 2") from error
+    from account_mapping import MappedCandidate
 
     values = {
         "candidate": candidate(),

@@ -25,8 +25,11 @@ class SchedulingTest(unittest.TestCase):
             (date(2027, 1, 1), date(2027, 2, 1)),
         )
 
-    def test_attachment_key_is_stable_and_unambiguous(self):
-        self.assertEqual(unattended.attachment_key("m:1", "a/2"), "m%3A1:a%2F2")
+    def test_attachment_key_uses_stable_part_id_and_is_unambiguous(self):
+        self.assertEqual(unattended.attachment_key("m:1", "0/2"), "m%3A1/0%2F2")
+
+    def test_attachment_key_never_collides_with_legacy_attachment_id_keys(self):
+        self.assertNotEqual(unattended.attachment_key("msg", "1"), "msg:1")
 
 
 class CredentialValidationTest(unittest.TestCase):
@@ -165,13 +168,12 @@ class BankConfigTest(unittest.TestCase):
         self.assertNotIn("account_name_patterns", serialized)
         unattended.validate_bank_config(banks)
 
-    def test_config_has_disabled_writes_layouts_and_exact_account_hints(self):
+    def test_config_has_no_parser_or_write_gate_fields_and_exact_account_hints(self):
         banks = unattended.load_banks()
         for bank_id, bank in banks.items():
             with self.subTest(bank=bank_id):
-                self.assertEqual(bank["parser_layouts"], [f"{bank_id}-v1"])
-                self.assertIs(bank["write_enabled"], False)
-                self.assertIs(bank["ocr_enabled"], True)
+                for obsolete in ("parser_layouts", "ocr_enabled", "write_enabled"):
+                    self.assertNotIn(obsolete, bank)
                 self.assertTrue(bank["account_hints"])
                 self.assertTrue(all(hint["card_last4"] is None for hint in bank["account_hints"]))
 
@@ -179,12 +181,12 @@ class BankConfigTest(unittest.TestCase):
         cases = []
 
         invalid = deepcopy(unattended.load_banks())
-        invalid["cathay"]["write_enabled"] = 0
-        cases.append(("boolean", invalid))
+        invalid["cathay"]["write_enabled"] = True
+        cases.append(("write gate", invalid))
 
         invalid = deepcopy(unattended.load_banks())
-        invalid["cathay"]["parser_layouts"] = ["other-v1"]
-        cases.append(("layout", invalid))
+        invalid["cathay"]["ocr_enabled"] = True
+        cases.append(("obsolete field", invalid))
 
         invalid = deepcopy(unattended.load_banks())
         invalid["cathay"]["account_hints"][0]["currency"] = "NTD"
@@ -297,10 +299,121 @@ class StateTest(unittest.TestCase):
                 "status": "retryable_error",
                 "error_code": "PASSWORD_NOT_CONFIGURED",
             }
-            unattended.update_state(path, unattended.attachment_key("msg", "att"), record)
+            unattended.update_state(path, unattended.attachment_key("msg", "1"), record)
             stored = json.loads(path.read_text())
         self.assertEqual(stored["version"], 1)
-        self.assertEqual(stored["attachments"]["msg:att"]["error_code"], "PASSWORD_NOT_CONFIGURED")
+        self.assertEqual(stored["attachments"]["msg/1"]["error_code"], "PASSWORD_NOT_CONFIGURED")
+
+    def _run_cli(self, *argv):
+        output = io.StringIO()
+        with mock.patch("sys.argv", ["unattended.py", *argv]), redirect_stdout(output):
+            unattended.main()
+        return json.loads(output.getvalue())
+
+    def _write_legacy_state(self, path, records):
+        path.write_text(json.dumps({"version": 1, "attachments": records}))
+
+    def test_rotating_gmail_attachment_ids_map_to_one_state_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            record_path = Path(directory) / "record.json"
+            record_path.write_text(json.dumps({
+                "bank": "dbs", "status": "imported", "notification_status": "sent",
+            }))
+            self._run_cli(
+                "state-mark", "--state-file", str(path), "--message-id", "msg",
+                "--part-id", "1", "--attachment-id", "ANGjdJ-first", "--record", str(record_path),
+            )
+            result = self._run_cli(
+                "state-action", "--state-file", str(path), "--message-id", "msg",
+                "--part-id", "1",
+            )
+            stored = json.loads(path.read_text())
+        self.assertEqual(result["action"], "skip")
+        self.assertEqual(list(stored["attachments"]), ["msg/1"])
+        self.assertEqual(stored["attachments"]["msg/1"]["attachment_id"], "ANGjdJ-first")
+        self.assertEqual(stored["attachments"]["msg/1"]["part_id"], "1")
+
+    def test_state_action_requires_part_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            with mock.patch("sys.argv", [
+                "unattended.py", "state-action", "--state-file", str(path),
+                "--message-id", "msg", "--attachment-id", "ANGjdJ-rotating",
+            ]), redirect_stdout(io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    unattended.main()
+
+    def test_legacy_imported_message_is_not_reimported_under_part_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            self._write_legacy_state(path, {
+                "msg:ANGjdJ-old-a": {"message_id": "msg", "status": "permanent_error",
+                                     "error_code": "AMOUNT_DUE_AMBIGUOUS"},
+                "msg:ANGjdJ-old-b": {"message_id": "msg", "status": "imported",
+                                     "notification_status": "sent"},
+                "other:ANGjdJ-old-c": {"message_id": "other", "status": "retryable_error"},
+            })
+            result = self._run_cli(
+                "state-action", "--state-file", str(path), "--message-id", "msg",
+                "--part-id", "1",
+            )
+        self.assertEqual(result["action"], "skip")
+        self.assertEqual(result["record"]["status"], "imported")
+
+    def test_legacy_permanent_error_message_stays_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            self._write_legacy_state(path, {
+                "msg:ANGjdJ-old-a": {"message_id": "msg", "status": "retryable_error"},
+                "msg:ANGjdJ-old-b": {"message_id": "msg", "status": "permanent_error"},
+            })
+            result = self._run_cli(
+                "state-action", "--state-file", str(path), "--message-id", "msg",
+                "--part-id", "2",
+            )
+        self.assertEqual(result["action"], "skip")
+
+    def test_unseen_message_is_imported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            self._write_legacy_state(path, {
+                "other:ANGjdJ-old": {"message_id": "other", "status": "imported",
+                                     "notification_status": "sent"},
+            })
+            result = self._run_cli(
+                "state-action", "--state-file", str(path), "--message-id", "msg",
+                "--part-id", "1",
+            )
+        self.assertEqual(result["action"], "import")
+        self.assertIsNone(result["record"])
+
+    def test_notify_retry_keeps_legacy_notification_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            self._write_legacy_state(path, {
+                "msg:ANGjdJ-old": {
+                    "message_id": "msg", "bank": "dbs", "status": "imported",
+                    "notification_status": "failed", "notification_id": "fixed-uuid",
+                    "statements": [{"account_id": "a", "cycle_end": "2026-11-06",
+                                    "statement_id": "s"}],
+                },
+            })
+            action = self._run_cli(
+                "state-action", "--state-file", str(path), "--message-id", "msg",
+                "--part-id", "1",
+            )
+            record_path = Path(directory) / "record.json"
+            record_path.write_text(json.dumps({"status": "imported", "notification_status": "sent"}))
+            self._run_cli(
+                "state-mark", "--state-file", str(path), "--message-id", "msg",
+                "--part-id", "1", "--record", str(record_path),
+            )
+            stored = json.loads(path.read_text())["attachments"]["msg/1"]
+        self.assertEqual(action["action"], "notify")
+        self.assertEqual(stored["notification_id"], "fixed-uuid")
+        self.assertEqual(stored["statements"][0]["statement_id"], "s")
+        self.assertEqual(stored["notification_status"], "sent")
 
     def test_error_notification_is_limited_to_once_per_day(self):
         self.assertFalse(unattended.should_notify_error(
@@ -360,6 +473,17 @@ class ExtractionTest(unittest.TestCase):
             unattended.read_keychain_secret(unattended.IDENTITY_SERVICE)
         self.assertEqual(raised.exception.code, "IDENTITY_NOT_CONFIGURED")
         self.assertNotIn("not found", str(raised.exception))
+
+    @mock.patch("subprocess.run")
+    @mock.patch("shutil.which")
+    def test_locked_keychain_is_not_reported_as_missing(self, which, run):
+        # `security` exits 36 (errSecInteractionNotAllowed) when the login keychain
+        # is locked for this security session, e.g. over SSH.
+        which.return_value = "/usr/bin/security"
+        run.return_value = mock.Mock(returncode=36, stdout="", stderr="User interaction is not allowed.")
+        with self.assertRaises(unattended.UnattendedError) as raised:
+            unattended.read_keychain_secret(unattended.IDENTITY_SERVICE)
+        self.assertEqual(raised.exception.code, "KEYCHAIN_LOCKED")
 
     @mock.patch("subprocess.run")
     @mock.patch("shutil.which")
@@ -507,6 +631,8 @@ class SkillContractTest(unittest.TestCase):
             "zenbill.credit-card-statement.<bank>",
             "不會自動刪除",
             "中信目前停用郵件匹配",
+            "--part-id \"$PART_ID\"",
+            "不得用 `attachmentId` 當識別",
         ]
         for marker in required:
             with self.subTest(marker=marker):

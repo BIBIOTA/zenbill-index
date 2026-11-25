@@ -9,30 +9,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from account_mapping import AccountMappingError, MappedCandidate, map_candidate
 from factories import account, candidate
-from parsers import registry
 
-
-class BankRegistryTest(unittest.TestCase):
-    BANK_IDS = {
-        "ctbc", "mega", "taishin", "cathay", "fubon",
-        "dbs", "sinopac", "esun", "ubot", "hncb",
-    }
-
-    def test_all_ten_bank_ids_have_registry_entries(self):
-        self.assertEqual(set(registry.BANK_PARSERS), self.BANK_IDS)
-
-    def test_unknown_bank_is_not_supported(self):
-        with self.assertRaises(registry.RegistryError) as raised:
-            registry.get_parser("unknown")
-        self.assertEqual(raised.exception.code, "BANK_NOT_SUPPORTED")
-
-    def test_known_unimplemented_parser_is_deny_only(self):
-        parser = registry.get_parser("cathay")
-
-        self.assertFalse(registry.is_write_capable(parser))
-        with self.assertRaises(registry.ParserError) as raised:
-            parser.parse("an unimplemented statement layout")
-        self.assertEqual(raised.exception.code, "UNKNOWN_LAYOUT")
 
 
 class AccountMappingTest(unittest.TestCase):

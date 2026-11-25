@@ -1,9 +1,13 @@
-"""Bank-agnostic statement parser data contracts."""
+"""Statement field contracts shared by validation and account mapping.
+
+The agent reads each PDF itself; these types only carry the values it
+extracted plus the page/snippet evidence for each critical field.
+"""
 
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 
 @dataclass(frozen=True)
@@ -35,17 +39,8 @@ class StatementCandidate:
         object.__setattr__(self, "evidence", dict(self.evidence))
 
 
-@dataclass(frozen=True)
-class StatementEnvelope:
-    bank_id: str
-    parser_version: str
-    layout_id: str
-    candidates: Tuple[StatementCandidate, ...]
-    declared_total: Optional[Decimal] = None
-
-
-class ParserError(ValueError):
-    """A parser failure with a stable, machine-readable code."""
+class StatementDataError(ValueError):
+    """A statement data failure with a stable, machine-readable code."""
 
     def __init__(self, code: str, message: str):
         self.code = code

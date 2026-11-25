@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Union
 
-from parsers.base import ParserError
+from statement_types import StatementDataError
 
 
 SUPPORTED_CURRENCIES = frozenset({
@@ -26,8 +26,8 @@ _ROC_DATE = re.compile(r"^([0-9]{3})/([0-9]{2})/([0-9]{2})$")
 _MASK_DELIMITERS = re.compile(r"[Xx*＊•●·#\-/\s]")
 
 
-def _invalid(code: str, field: str) -> ParserError:
-    return ParserError(code, f"{field} has an invalid format")
+def _invalid(code: str, field: str) -> StatementDataError:
+    return StatementDataError(code, f"{field} has an invalid format")
 
 
 def _remove_currency_mark(value: str) -> str:

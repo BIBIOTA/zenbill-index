@@ -20,15 +20,20 @@ STATE_VERSION = 1
 SKILL_DIR = Path(__file__).resolve().parents[1]
 BANKS_PATH = SKILL_DIR / "banks.json"
 TERMINAL_STATUSES = {"manual_conflict", "permanent_error"}
+# Legacy v1 keys used Gmail attachmentId, which Gmail rotates on every API call.
+# When a part-keyed record is missing, inherit the strongest legacy outcome for
+# the same message so already-handled mail is not re-imported or re-notified.
+LEGACY_STATUS_PRIORITY = ("imported", "manual_conflict", "permanent_error", "retryable_error")
 VALID_STATUSES = {"imported", "manual_conflict", "retryable_error", "permanent_error"}
 VALID_NOTIFICATION_STATUSES = {"pending", "sent", "failed"}
 STATE_RECORD_FIELDS = {
-    "bank", "message_id", "attachment_id", "first_seen_at", "last_attempt_at",
+    "bank", "message_id", "part_id", "attachment_id", "first_seen_at", "last_attempt_at",
     "status", "error_code", "statements", "notification_status",
     "notification_id", "last_error_notified_date",
 }
 SENSITIVE_KEY_PARTS = ("password", "secret", "pdf_text", "statement_text")
 PRIMARY_KEYCHAIN_ACCOUNT = "primary"
+SECURITY_INTERACTION_NOT_ALLOWED = 36  # `security` exit status when the keychain is locked
 IDENTITY_SERVICE = "zenbill.statement.identity-number"
 BIRTH_DATE_SERVICE = "zenbill.statement.birth-date"
 PASSWORD_STRATEGIES = {
@@ -42,9 +47,6 @@ BANK_CONFIG_FIELDS = {
     "subject_patterns",
     "password_strategy",
     "effective_from",
-    "parser_layouts",
-    "write_enabled",
-    "ocr_enabled",
     "account_hints",
 }
 ACCOUNT_HINT_FIELDS = {
@@ -133,8 +135,41 @@ def gmail_window(today):
     return start, end
 
 
-def attachment_key(message_id, attachment_id):
-    return f"{quote(message_id, safe='')}:{quote(attachment_id, safe='')}"
+def attachment_key(message_id, part_id):
+    """Stable state key: Gmail message id plus the MIME partId of the PDF.
+
+    Gmail attachmentId values change on every messages.get call, so they must
+    never be part of the key. Legacy keys used ':' as separator; '/' keeps the
+    two formats disjoint (both components are percent-encoded).
+    """
+    return f"{quote(message_id, safe='')}/{quote(part_id, safe='')}"
+
+
+def _legacy_record(attachments, message_id):
+    candidates = [
+        record for key, record in attachments.items()
+        if "/" not in key and record.get("message_id") == message_id
+        and record.get("status") in LEGACY_STATUS_PRIORITY
+    ]
+    if not candidates:
+        return None
+
+    def rank(record):
+        sent = record.get("notification_status") == "sent"
+        return (-LEGACY_STATUS_PRIORITY.index(record["status"]), sent,
+                record.get("last_attempt_at", ""))
+
+    inherited = dict(max(candidates, key=rank))
+    inherited.pop("attachment_id", None)
+    return inherited
+
+
+def lookup_record(state, message_id, part_id):
+    attachments = state["attachments"]
+    record = attachments.get(attachment_key(message_id, part_id))
+    if record is not None:
+        return record
+    return _legacy_record(attachments, message_id)
 
 
 def next_action(record):
@@ -226,7 +261,10 @@ def update_state(path, key, record):
     _validate_record(record)
     state = load_state(path)
     now = datetime.now(timezone.utc).isoformat()
-    previous = state["attachments"].get(key, {})
+    previous = state["attachments"].get(key)
+    if previous is None and record.get("message_id"):
+        previous = _legacy_record(state["attachments"], record["message_id"])
+    previous = previous or {}
     saved = dict(previous)
     saved.update(record)
     saved.setdefault("first_seen_at", now)
@@ -279,18 +317,6 @@ def validate_bank_config(banks):
                 "BANK_CONFIG_INVALID",
                 f"bank statement matchers must both be configured or disabled: {bank_id}",
             )
-        layouts = bank["parser_layouts"]
-        if (not isinstance(layouts, list) or not layouts
-                or not all(isinstance(layout, str) for layout in layouts)
-                or len(layouts) != len(set(layouts))):
-            raise UnattendedError("BANK_CONFIG_INVALID", f"bank parser_layouts is invalid: {bank_id}")
-        if not all(
-                isinstance(layout, str)
-                and re.fullmatch(rf"{re.escape(bank_id)}-v[1-9][0-9]*", layout)
-                for layout in layouts):
-            raise UnattendedError("BANK_CONFIG_INVALID", f"bank parser_layouts is invalid: {bank_id}")
-        if type(bank["write_enabled"]) is not bool or type(bank["ocr_enabled"]) is not bool:
-            raise UnattendedError("BANK_CONFIG_INVALID", f"bank flags are invalid: {bank_id}")
         hints = bank["account_hints"]
         if not isinstance(hints, list) or not hints:
             raise UnattendedError("BANK_CONFIG_INVALID", f"bank account_hints is invalid: {bank_id}")
@@ -410,6 +436,12 @@ def read_keychain_secret(service):
     value = result.stdout.rstrip("\r\n")
     if result.returncode == 0 and value:
         return value
+    if result.returncode == SECURITY_INTERACTION_NOT_ALLOWED:
+        raise UnattendedError(
+            "KEYCHAIN_LOCKED",
+            "login keychain is locked for this session (e.g. SSH); "
+            "run `security unlock-keychain` in this session or use the GUI session",
+        )
     if service == IDENTITY_SERVICE:
         code = "IDENTITY_NOT_CONFIGURED"
         label = "identity number"
@@ -536,7 +568,7 @@ def cmd_window(args):
 
 
 def cmd_key(args):
-    print(json.dumps({"key": attachment_key(args.message_id, args.attachment_id)}))
+    print(json.dumps({"key": attachment_key(args.message_id, args.part_id)}))
 
 
 def cmd_match_bank(args):
@@ -544,16 +576,18 @@ def cmd_match_bank(args):
 
 
 def cmd_state_action(args):
-    key = attachment_key(args.message_id, args.attachment_id)
-    record = ensure_state(args.state_file)["attachments"].get(key)
+    key = attachment_key(args.message_id, args.part_id)
+    record = lookup_record(ensure_state(args.state_file), args.message_id, args.part_id)
     print(json.dumps({"key": key, "action": next_action(record), "record": record}, ensure_ascii=False))
 
 
 def cmd_state_mark(args):
     record = _read_json(args.record)
     record["message_id"] = args.message_id
-    record["attachment_id"] = args.attachment_id
-    key = attachment_key(args.message_id, args.attachment_id)
+    record["part_id"] = args.part_id
+    if args.attachment_id:
+        record["attachment_id"] = args.attachment_id
+    key = attachment_key(args.message_id, args.part_id)
     saved = update_state(args.state_file, key, record)
     print(json.dumps({"key": key, "record": saved}, ensure_ascii=False, default=str))
 
@@ -583,7 +617,7 @@ def main():
 
     key = sub.add_parser("key")
     key.add_argument("--message-id", required=True)
-    key.add_argument("--attachment-id", required=True)
+    key.add_argument("--part-id", required=True)
     key.set_defaults(func=cmd_key)
 
     bank_match = sub.add_parser("match-bank")
@@ -595,8 +629,11 @@ def main():
         state = sub.add_parser(name)
         state.add_argument("--state-file", required=True)
         state.add_argument("--message-id", required=True)
-        state.add_argument("--attachment-id", required=True)
+        state.add_argument("--part-id", required=True,
+                           help="Gmail MIME partId of the PDF (stable; attachmentId is not)")
         if name == "state-mark":
+            state.add_argument("--attachment-id",
+                               help="optional: last-seen Gmail attachmentId, stored but never keyed")
             state.add_argument("--record", required=True, help="JSON path, or - for stdin")
         state.set_defaults(func=handler)
 

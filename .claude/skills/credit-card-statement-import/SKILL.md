@@ -159,12 +159,14 @@ python3 $U credentials-check
 1. 執行 `python3 $U window` 取得本月 `[after, before)`；以 Gmail 搜尋日期範圍、`has:attachment filename:pdf`，再用 `banks.json` 的提示縮小範圍。
 2. 必須讀寄件者、主旨與內文，確認是信用卡電子帳單；寄件者提示只能篩選，不能取代內容確認。
    - 中信目前停用郵件匹配：已觀察到的 `中國信託銀行電子對帳單 11510`／`CTBC_Bank_Estatement_11510.pdf` 是銀行／存款對帳單。真正的中信信用卡帳單 header 尚未出現前，`banks.json` 的中信寄件者與主旨規則維持空白；不得把一般電子對帳單當成信用卡帳單。
-3. 每個 PDF 以 Gmail `message_id + attachment_id` 識別：
+3. 每個 PDF 以 Gmail `message_id + partId` 識別（`partId` 是 `messages.get` payload 裡該 PDF part 的 `partId`，例如 `"1"`）：
 
    ```bash
    python3 $U state-action --state-file /Users/yuki/openclaw/state/zenbill-credit-card-statement-import.json \
-     --message-id "$MESSAGE_ID" --attachment-id "$ATTACHMENT_ID"
+     --message-id "$MESSAGE_ID" --part-id "$PART_ID"
    ```
+
+   **不得用 `attachmentId` 當識別**：Gmail 每次呼叫 `messages.get` 都回傳不同的 `attachmentId`，拿它當 key 會讓同一封信每天被當成新附件重跑、重複寫帳單、重複通知。`attachmentId` 只用來下載，可在 `state-mark` 以 `--attachment-id` 附記。舊版以 `attachmentId` 為 key 的紀錄，`state-action` 會沿用同一封信最強的舊狀態（`imported` > `manual_conflict` > `permanent_error` > `retryable_error`），不會因換 key 而重跑。
 
    `skip` 不處理；`notify` 只重試通知；`import` 才下載附件。下載到 `mktemp -d`，`finally`/trap 必須刪除整個暫存目錄。
 
@@ -221,7 +223,7 @@ DB commit 成功後，**先標記 `imported`，再通知**：保存 statement id
 
 ```bash
 python3 $U state-mark --state-file /Users/yuki/openclaw/state/zenbill-credit-card-statement-import.json \
-  --message-id "$MESSAGE_ID" --attachment-id "$ATTACHMENT_ID" --record "$RECORD_JSON"
+  --message-id "$MESSAGE_ID" --part-id "$PART_ID" --attachment-id "$ATTACHMENT_ID" --record "$RECORD_JSON"
 ```
 
 ### 5. ZenBill 通知

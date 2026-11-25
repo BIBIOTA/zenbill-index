@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from parsers.base import StatementCandidate
+from statement_types import StatementCandidate
 
 
 @dataclass(frozen=True)

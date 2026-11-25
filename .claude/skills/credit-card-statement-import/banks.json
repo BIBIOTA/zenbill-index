@@ -5,9 +5,6 @@
     "subject_patterns": [],
     "password_strategy": "identity_full_upper",
     "effective_from": null,
-    "parser_layouts": ["ctbc-v1"],
-    "write_enabled": false,
-    "ocr_enabled": true,
     "account_hints": [
       {"account_name": "中信英雄聯盟信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
       {"account_name": "中國信託Line Pay鼎極卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
@@ -21,9 +18,6 @@
     "subject_patterns": ["^兆豐銀行_信用卡對帳單[0-9]{3}年[0-9]{1,2}月[0-9]{1,2}日$"],
     "password_strategy": "identity_full_upper",
     "effective_from": null,
-    "parser_layouts": ["mega-v1"],
-    "write_enabled": false,
-    "ocr_enabled": true,
     "account_hints": [
       {"account_name": "兆豐悠遊聯名卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
     ]
@@ -34,9 +28,6 @@
     "subject_patterns": ["^台新信用卡電子帳單 [0-9]{4}年[0-9]{1,2}月$"],
     "password_strategy": "identity_suffix_2_birth_mmdd",
     "effective_from": "2024-12",
-    "parser_layouts": ["taishin-v1"],
-    "write_enabled": false,
-    "ocr_enabled": true,
     "account_hints": [
       {"account_name": "台新flygo信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
       {"account_name": "台新gogo信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
@@ -48,9 +39,6 @@
     "subject_patterns": ["^國泰世華銀行信用卡[0-9]{4}年[0-9]{1,2}月電子帳單$"],
     "password_strategy": "identity_full_upper",
     "effective_from": null,
-    "parser_layouts": ["cathay-v1"],
-    "write_enabled": false,
-    "ocr_enabled": true,
     "account_hints": [
       {"account_name": "國泰cube信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
       {"account_name": "國泰台朔聯名卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
@@ -62,9 +50,6 @@
     "subject_patterns": ["^台北富邦銀行[0-9]{4}年[0-9]{1,2}月信用卡帳單$"],
     "password_strategy": "identity_full_upper",
     "effective_from": null,
-    "parser_layouts": ["fubon-v1"],
-    "write_enabled": false,
-    "ocr_enabled": true,
     "account_hints": [
       {"account_name": "富邦J Point卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
     ]
@@ -75,9 +60,6 @@
     "subject_patterns": ["^星展銀行\\(台灣\\)信用卡電子對帳單-[0-9]{4}年[0-9]{2}月份$"],
     "password_strategy": "identity_suffix_4_birth_mmdd",
     "effective_from": null,
-    "parser_layouts": ["dbs-v1"],
-    "write_enabled": false,
-    "ocr_enabled": true,
     "account_hints": [
       {"account_name": "星展Eco信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
     ]
@@ -88,9 +70,6 @@
     "subject_patterns": ["^永豐銀行信用卡[0-9]{4}年[0-9]{2}月份電子帳單通知$"],
     "password_strategy": "identity_full_upper",
     "effective_from": null,
-    "parser_layouts": ["sinopac-v1"],
-    "write_enabled": false,
-    "ocr_enabled": true,
     "account_hints": [
       {"account_name": "永豐Daway信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
       {"account_name": "永豐Sports信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
@@ -107,9 +86,6 @@
     "subject_patterns": ["^玉山銀行[0-9]{4}年[0-9]{2}月信用卡電子帳單$"],
     "password_strategy": "identity_full_upper",
     "effective_from": null,
-    "parser_layouts": ["esun-v1"],
-    "write_enabled": false,
-    "ocr_enabled": true,
     "account_hints": [
       {"account_name": "玉山Unicard", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
       {"account_name": "玉山熊本熊卡 （台幣）", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
@@ -122,9 +98,6 @@
     "subject_patterns": ["^聯邦銀行信用卡電子帳單\\([0-9]{4}年[0-9]{2}月\\)$"],
     "password_strategy": "identity_full_upper",
     "effective_from": null,
-    "parser_layouts": ["ubot-v1"],
-    "write_enabled": false,
-    "ocr_enabled": true,
     "account_hints": [
       {"account_name": "聯邦 Line Bank 信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
     ]
@@ -135,9 +108,6 @@
     "subject_patterns": ["^華南銀行[0-9]{3}年[0-9]{1,2}月信用卡電子帳單$"],
     "password_strategy": "identity_full_upper",
     "effective_from": null,
-    "parser_layouts": ["hncb-v1"],
-    "write_enabled": false,
-    "ocr_enabled": true,
     "account_hints": [
       {"account_name": "華南SNY信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
       {"account_name": "華南東奧卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
