@@ -7,6 +7,7 @@ from .base import Evidence, ParserError
 
 
 _LONG_DIGIT_RUN = re.compile(r"\d{5,}")
+_GROUPED_LONG_IDENTIFIER = re.compile(r"(?<!\d)(?:\d{4}[ -]){2,}\d{4}(?!\d)")
 
 
 def split_pages(text: str) -> Tuple[Tuple[str, ...], ...]:
@@ -30,6 +31,11 @@ def _mask_digit_run(match: re.Match) -> str:
     return ("*" * (len(digits) - 4)) + digits[-4:]
 
 
+def _mask_grouped_identifier(match: re.Match) -> str:
+    digits = re.sub(r"\D", "", match.group(0))
+    return ("*" * (len(digits) - 4)) + digits[-4:]
+
+
 def make_evidence(
     page: int,
     line_start: int,
@@ -42,7 +48,8 @@ def make_evidence(
 ) -> Evidence:
     """Create bounded evidence without retaining long identifying numbers."""
 
-    masked = _LONG_DIGIT_RUN.sub(_mask_digit_run, snippet)
+    masked = _GROUPED_LONG_IDENTIFIER.sub(_mask_grouped_identifier, snippet)
+    masked = _LONG_DIGIT_RUN.sub(_mask_digit_run, masked)
     return Evidence(
         page=page,
         line_start=line_start,

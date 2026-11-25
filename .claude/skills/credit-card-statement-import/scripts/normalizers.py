@@ -43,7 +43,7 @@ def parse_money(value: Union[str, Decimal]) -> Decimal:
     """Parse an ordinary decimal amount without approximation or inference."""
 
     if isinstance(value, Decimal):
-        if not value.is_finite():
+        if not value.is_finite() or value.as_tuple().exponent > 0:
             raise _invalid("AMOUNT_INVALID", "amount")
         return value
     if not isinstance(value, str):
@@ -86,8 +86,11 @@ def parse_date(value: str) -> date:
         roc = _ROC_DATE.fullmatch(normalized)
         if not roc:
             raise _invalid("STATEMENT_DATE_INVALID", "date")
+        roc_year = int(roc.group(1))
+        if roc_year == 0:
+            raise _invalid("STATEMENT_DATE_INVALID", "date")
         year, month, day = (
-            int(roc.group(1)) + 1911,
+            roc_year + 1911,
             int(roc.group(2)),
             int(roc.group(3)),
         )

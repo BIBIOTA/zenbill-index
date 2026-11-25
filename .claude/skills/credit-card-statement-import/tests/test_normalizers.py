@@ -9,6 +9,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import normalizers
+from parsers.base import ParserError
 
 
 class MoneyNormalizerTest(unittest.TestCase):
@@ -21,14 +22,23 @@ class MoneyNormalizerTest(unittest.TestCase):
         self.assertIs(normalizers.parse_money(value), value)
         for rejected in ("1e3", "NaN", "Infinity", "-Infinity"):
             with self.subTest(rejected=rejected):
-                with self.assertRaises(ValueError):
+                with self.assertRaises(ParserError) as raised:
                     normalizers.parse_money(rejected)
+                self.assertEqual(raised.exception.code, "AMOUNT_INVALID")
+
+    def test_rejects_decimal_values_with_positive_exponents(self):
+        for rejected in (Decimal("1E+3"), Decimal("1.2E+3")):
+            with self.subTest(rejected=rejected):
+                with self.assertRaises(ParserError) as raised:
+                    normalizers.parse_money(rejected)
+                self.assertEqual(raised.exception.code, "AMOUNT_INVALID")
 
     def test_rejects_unknown_marks_and_invalid_thousands_grouping(self):
         for rejected in ("BTC 10", "1,20", "10 dollars", "１００"):
             with self.subTest(rejected=rejected):
-                with self.assertRaises(ValueError):
+                with self.assertRaises(ParserError) as raised:
                     normalizers.parse_money(rejected)
+                self.assertEqual(raised.exception.code, "AMOUNT_INVALID")
 
 
 class DateNormalizerTest(unittest.TestCase):
@@ -42,8 +52,14 @@ class DateNormalizerTest(unittest.TestCase):
             "11/16", "16/11/2026", "115-11-16", "20261116", "２０２６/１１/１６",
         ):
             with self.subTest(rejected=rejected):
-                with self.assertRaises(ValueError):
+                with self.assertRaises(ParserError) as raised:
                     normalizers.parse_date(rejected)
+                self.assertEqual(raised.exception.code, "STATEMENT_DATE_INVALID")
+
+    def test_rejects_roc_year_zero(self):
+        with self.assertRaises(ParserError) as raised:
+            normalizers.parse_date("000/01/01")
+        self.assertEqual(raised.exception.code, "STATEMENT_DATE_INVALID")
 
 
 class CurrencyNormalizerTest(unittest.TestCase):
@@ -57,8 +73,9 @@ class CurrencyNormalizerTest(unittest.TestCase):
                 self.assertEqual(normalizers.parse_currency(currency), currency)
         for rejected in ("BTC", "RUB", "NTD"):
             with self.subTest(rejected=rejected):
-                with self.assertRaises(ValueError):
+                with self.assertRaises(ParserError) as raised:
                     normalizers.parse_currency(rejected)
+                self.assertEqual(raised.exception.code, "CURRENCY_INVALID")
 
 
 class CardIdentityNormalizerTest(unittest.TestCase):
@@ -69,8 +86,9 @@ class CardIdentityNormalizerTest(unittest.TestCase):
     def test_rejects_non_four_digit_identity(self):
         for rejected in ("123", "12345", "1234-5678", "abcd", "１２３４"):
             with self.subTest(rejected=rejected):
-                with self.assertRaises(ValueError):
+                with self.assertRaises(ParserError) as raised:
                     normalizers.parse_card_last4(rejected)
+                self.assertEqual(raised.exception.code, "CARD_LAST4_INVALID")
 
 
 if __name__ == "__main__":

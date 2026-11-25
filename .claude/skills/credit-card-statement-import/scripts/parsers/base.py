@@ -31,6 +31,9 @@ class StatementCandidate:
     payments_credited: Optional[Decimal] = None
     new_charges: Optional[Decimal] = None
 
+    def __post_init__(self):
+        object.__setattr__(self, "evidence", dict(self.evidence))
+
 
 @dataclass(frozen=True)
 class StatementEnvelope:
