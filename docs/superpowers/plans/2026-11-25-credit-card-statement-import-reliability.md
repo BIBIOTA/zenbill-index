@@ -47,10 +47,11 @@ All paths are under `.claude/skills/credit-card-statement-import/`.
 
 - [x] User decided to delete it (every bank was `false` and nothing read it). Removed from `banks.json` and config validation; config validation now rejects it as an unknown field.
 
-### Task 4: Confirmed card last-4 hints
+### Task 4: Confirmed card last-4 hints — DONE (12 of 23)
 
-- [ ] From statements already imported (2026-11), list each account's last-4 as printed on the statement and get the user's confirmation for the list.
-- [ ] Fill `card_last4` in `banks.json`; test that every hint maps exactly one active account; commit.
+- [x] User confirmed 12 last-4 values from the 國泰, 永豐, 玉山, 兆豐, 聯邦 statements (玉山熊本熊 TWD/JPY share 0502, 永豐幣倍 TWD/JPY share 0402; currency disambiguates).
+- [x] Filled in `banks.json`; tests pin the exact confirmed set and check each hint maps exactly one account.
+- [ ] Remaining 11 (台新 ×2, 星展, 富邦, 華南 ×2, 國泰台朔, 永豐 Green, 中信 ×3 + 中華電信): OpenClaw fills them from statements it reads, then the user confirms. Until then a card shown only by last-4 quarantines as `ACCOUNT_MAPPING_MISSING`.
 
 ### Task 5: Candidate JSON contract and `validate`
 

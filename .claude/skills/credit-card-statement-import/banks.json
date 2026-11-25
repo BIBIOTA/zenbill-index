@@ -19,7 +19,7 @@
     "password_strategy": "identity_full_upper",
     "effective_from": null,
     "account_hints": [
-      {"account_name": "兆豐悠遊聯名卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+      {"account_name": "兆豐悠遊聯名卡", "currency": "TWD", "card_last4": "0601", "card_name_aliases": []}
     ]
   },
   "taishin": {
@@ -40,7 +40,7 @@
     "password_strategy": "identity_full_upper",
     "effective_from": null,
     "account_hints": [
-      {"account_name": "國泰cube信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "國泰cube信用卡", "currency": "TWD", "card_last4": "0301", "card_name_aliases": []},
       {"account_name": "國泰台朔聯名卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
     ]
   },
@@ -71,13 +71,13 @@
     "password_strategy": "identity_full_upper",
     "effective_from": null,
     "account_hints": [
-      {"account_name": "永豐Daway信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
-      {"account_name": "永豐Sports信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
-      {"account_name": "永豐大戶信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
-      {"account_name": "永豐幣倍卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
-      {"account_name": "永豐幣倍卡 （日圓）", "currency": "JPY", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "永豐Daway信用卡", "currency": "TWD", "card_last4": "0404", "card_name_aliases": []},
+      {"account_name": "永豐Sports信用卡", "currency": "TWD", "card_last4": "0401", "card_name_aliases": []},
+      {"account_name": "永豐大戶信用卡", "currency": "TWD", "card_last4": "0403", "card_name_aliases": []},
+      {"account_name": "永豐幣倍卡", "currency": "TWD", "card_last4": "0402", "card_name_aliases": []},
+      {"account_name": "永豐幣倍卡 （日圓）", "currency": "JPY", "card_last4": "0402", "card_name_aliases": []},
       {"account_name": "永豐現金回饋Green卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
-      {"account_name": "永豐現金回饋JCB卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+      {"account_name": "永豐現金回饋JCB卡", "currency": "TWD", "card_last4": "0405", "card_name_aliases": []}
     ]
   },
   "esun": {
@@ -87,9 +87,9 @@
     "password_strategy": "identity_full_upper",
     "effective_from": null,
     "account_hints": [
-      {"account_name": "玉山Unicard", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
-      {"account_name": "玉山熊本熊卡 （台幣）", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
-      {"account_name": "玉山熊本熊卡 （日幣）", "currency": "JPY", "card_last4": null, "card_name_aliases": []}
+      {"account_name": "玉山Unicard", "currency": "TWD", "card_last4": "0501", "card_name_aliases": []},
+      {"account_name": "玉山熊本熊卡 （台幣）", "currency": "TWD", "card_last4": "0502", "card_name_aliases": []},
+      {"account_name": "玉山熊本熊卡 （日幣）", "currency": "JPY", "card_last4": "0502", "card_name_aliases": []}
     ]
   },
   "ubot": {
@@ -99,7 +99,7 @@
     "password_strategy": "identity_full_upper",
     "effective_from": null,
     "account_hints": [
-      {"account_name": "聯邦 Line Bank 信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+      {"account_name": "聯邦 Line Bank 信用卡", "currency": "TWD", "card_last4": "0701", "card_name_aliases": []}
     ]
   },
   "hncb": {

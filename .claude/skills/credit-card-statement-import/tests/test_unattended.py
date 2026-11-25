@@ -175,7 +175,55 @@ class BankConfigTest(unittest.TestCase):
                 for obsolete in ("parser_layouts", "ocr_enabled", "write_enabled"):
                     self.assertNotIn(obsolete, bank)
                 self.assertTrue(bank["account_hints"])
-                self.assertTrue(all(hint["card_last4"] is None for hint in bank["account_hints"]))
+
+    # Last-4 printed on 2026-11 (and earlier) statements, confirmed by the user.
+    # 玉山熊本熊 and 永豐幣倍 are one physical card split into two currency accounts.
+    CONFIRMED_CARD_LAST4 = {
+        "國泰cube信用卡": "0301",
+        "永豐Sports信用卡": "0401",
+        "永豐幣倍卡": "0402",
+        "永豐幣倍卡 （日圓）": "0402",
+        "永豐大戶信用卡": "0403",
+        "永豐Daway信用卡": "0404",
+        "永豐現金回饋JCB卡": "0405",
+        "玉山Unicard": "0501",
+        "玉山熊本熊卡 （台幣）": "0502",
+        "玉山熊本熊卡 （日幣）": "0502",
+        "兆豐悠遊聯名卡": "0601",
+        "聯邦 Line Bank 信用卡": "0701",
+    }
+
+    def test_config_card_last4_are_exactly_the_confirmed_hints(self):
+        banks = unattended.load_banks()
+        filled = {
+            hint["account_name"]: hint["card_last4"]
+            for bank in banks.values()
+            for hint in bank["account_hints"]
+            if hint["card_last4"] is not None
+        }
+        self.assertEqual(filled, self.CONFIRMED_CARD_LAST4)
+
+    def test_every_card_last4_hint_maps_exactly_one_active_account(self):
+        from account_mapping import map_candidate
+        from factories import account, candidate
+
+        banks = unattended.load_banks()
+        for bank_id, bank in banks.items():
+            accounts = [
+                account(f"00000000-0000-0000-0000-{index:012d}", hint["account_name"], hint["currency"])
+                for index, hint in enumerate(bank["account_hints"])
+            ]
+            for hint, expected in zip(bank["account_hints"], accounts):
+                if hint["card_last4"] is None:
+                    continue
+                with self.subTest(bank=bank_id, account=hint["account_name"]):
+                    mapped = map_candidate(
+                        bank_id,
+                        candidate(card_last4=hint["card_last4"], currency=hint["currency"], card_name_hint=None),
+                        accounts,
+                        bank["account_hints"],
+                    )
+                    self.assertEqual(mapped.account_id, expected["id"])
 
     def test_config_rejects_invalid_exact_mapping_schema(self):
         cases = []
