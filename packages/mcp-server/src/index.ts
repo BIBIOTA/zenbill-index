@@ -5,9 +5,10 @@
  * Exposes two surfaces to an AI agent over stdio.
  *
  * Shared ledger: read the ledgers, read the running totals, record a shared
- * expense, take one back. There is no tool that writes to a ledger itself —
- * creating, renaming, deleting, inviting or syncing — and no shared-expense
- * parameter for a payment account, merchant or personal category.
+ * expense, edit its 共同備註 (shared note), take one back. There is no tool
+ * that writes to a ledger itself — creating, renaming, deleting, inviting or
+ * syncing — no shared-expense parameter for a payment account, merchant or
+ * personal category, and no access to shared-expense images.
  *
  * Personal expenses (ADR 0005, separate token scopes): read accounts,
  * merchants, 行動支付 (wallets), categories and reward-plan progress; create EXPENSE transactions;
@@ -34,6 +35,7 @@ import {
   type SplitMethod,
   type Transaction,
 } from './client.js'
+import { formatSharedExpenseLine } from './sharedExpenseFormat.js'
 
 const DEFAULT_API_URL = 'http://localhost:8080/api/v1'
 
@@ -248,7 +250,8 @@ async function main() {
 
   server.tool(
     'list_shared_expenses',
-    'List expenses in a shared ledger, newest first. Supports a date range for reconciling a month.',
+    'List expenses in a shared ledger, newest first. Supports a date range for reconciling a month. ' +
+      'Each line ends with the image count and the first line of the 共同備註 (shared note) when there are any.',
     {
       ledger_id: z.string().describe('Ledger UUID'),
       from: z.string().optional().describe('Inclusive start date, YYYY-MM-DD'),
@@ -259,17 +262,7 @@ async function main() {
       reply(async () => {
         const expenses = await client.listExpenses(ledger_id, { from, to, limit })
         if (expenses.length === 0) return 'No expenses matched.'
-        return expenses
-          .map((e) => {
-            const settled = e.settled_at ? ' [settled]' : ''
-            const byAgent = e.created_by_actor === 'agent' ? ' [recorded by agent]' : ''
-            return (
-              `${e.id}  ${dayOf(e.date)}  ${e.description} (${e.category})  ` +
-              `${e.total_amount} paid by ${e.payer_name}  ` +
-              `split ${e.owner_amount}/${e.partner_amount}${settled}${byAgent}`
-            )
-          })
-          .join('\n')
+        return expenses.map(formatSharedExpenseLine).join('\n')
       }),
   )
 
@@ -304,6 +297,13 @@ async function main() {
             'Applies only when the partner paid (paid_by_owner false); leave it out for expenses the owner paid. ' +
             'Never infer or guess one; leave it out when unmentioned.',
         ),
+      note: z
+        .string()
+        .optional()
+        .describe(
+          '共同備註 (shared note): free text both ledger members see, at most 1000 characters. ' +
+            'This is NOT the note on a personal transaction. Leave it out when the user gave none.',
+        ),
     },
     async (args) =>
       reply(async () => {
@@ -313,8 +313,31 @@ async function main() {
         })
         return (
           `Recorded ${created.id}: ${created.description} on ${dayOf(created.date)}\n` +
-          formatSplit('owner', 'partner', created)
+          formatSplit('owner', 'partner', created) +
+          (created.note ? `\nNote: ${created.note}` : '')
         )
+      }),
+  )
+
+  server.tool(
+    'update_shared_expense_note',
+    'Replace the 共同備註 (shared note) on a shared expense — the free text both ledger members see. ' +
+      'Changes only the note: amounts, split, payer, date and any linked personal account or transaction stay as they are, ' +
+      'so it also works on expenses already recorded to an account. Pass an empty string to clear the note. ' +
+      'This is not the note on a personal transaction. Images cannot be changed here.',
+    {
+      ledger_id: z.string().describe('Ledger UUID'),
+      expense_id: z.string().describe('Expense UUID from list_shared_expenses'),
+      note: z
+        .string()
+        .describe('The full new note, at most 1000 characters; replaces the old one. Empty string clears it.'),
+    },
+    async ({ ledger_id, expense_id, note }) =>
+      reply(async () => {
+        const updated = await client.updateExpenseNote(ledger_id, expense_id, note)
+        return updated.note
+          ? `Updated the shared note on ${expense_id}:\n${updated.note}`
+          : `Cleared the shared note on ${expense_id}.`
       }),
   )
 

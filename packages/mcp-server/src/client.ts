@@ -47,6 +47,10 @@ export interface SharedExpense {
   source_type: string
   created_by_actor: string
   created_at: string
+  /** 共同備註: shared by both members. Not the personal transaction's note. */
+  note: string
+  /** Number of attached images; absent on servers that predate image attachments. */
+  image_count?: number
 }
 
 export interface SharedLedgerSummary {
@@ -69,6 +73,8 @@ export interface CreateExpenseArgs {
   owner_amount?: number
   partner_amount?: number
   partner_payment_method?: string
+  /** 共同備註, at most 1000 characters. Omitted means empty. */
+  note?: string
 }
 
 // --- Personal expenses and reward plans (ADR 0005) ---
@@ -351,6 +357,19 @@ export class ZenBillClient {
   async createExpense(args: CreateExpenseArgs): Promise<SharedExpense> {
     const { ledger_id: ledgerId, ...body } = args
     return this.request<SharedExpense>('POST', `/shared-ledgers/${ledgerId}/expenses`, body)
+  }
+
+  /**
+   * Replaces only the 共同備註 via PATCH …/attachments. Deliberately not PUT:
+   * PUT rewrites every field and clears a note it is not sent. An empty string
+   * clears the note. Amounts, split and linked accounts are untouched.
+   */
+  async updateExpenseNote(ledgerId: string, expenseId: string, note: string): Promise<SharedExpense> {
+    return this.request<SharedExpense>(
+      'PATCH',
+      `/shared-ledgers/${ledgerId}/expenses/${expenseId}/attachments`,
+      { note },
+    )
   }
 
   async deleteExpense(ledgerId: string, expenseId: string): Promise<void> {

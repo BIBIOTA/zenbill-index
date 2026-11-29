@@ -19,6 +19,7 @@
 | 列出、讀取共同帳本 | 建立／修改／刪除帳本 |
 | 查看總覽與應收餘額 | 產生邀請連結、觸發 Sheet 同步、改暱稱 |
 | 讀取、新增、刪除分帳明細 | 讓分帳明細連動到任何個人帳戶或交易 |
+| 新增或修改明細的共同備註（含已記入帳戶的） | 上傳、刪除共同支出的圖片 |
 | | 刪除已連動個人交易的明細 |
 | | 存取發票、帳戶、交易、股票、TPASS、通知（除非另簽下方 scope） |
 
@@ -113,8 +114,9 @@ pnpm --filter @zenbill/mcp-server build
 |---|---|
 | `list_shared_ledgers` | 列出帳本，取得後續工具需要的 `ledger_id` |
 | `get_shared_ledger_summary` | 總支出、雙方分攤、應收餘額 |
-| `list_shared_expenses` | 列出明細，支援 `from`／`to` 日期區間（月結對帳用） |
-| `create_shared_expense` | 新增明細，回應會重述分攤結果供當場核對 |
+| `list_shared_expenses` | 列出明細，支援 `from`／`to` 日期區間（月結對帳用）；每行附圖片張數與共同備註第一行（截 80 字） |
+| `create_shared_expense` | 新增明細（`note?`：共同備註，最多 1000 字），回應會重述分攤結果供當場核對 |
+| `update_shared_expense_note` | `ledger_id`、`expense_id`、`note`：只改共同備註（PATCH，空字串清空），不動金額、分攤與帳戶 |
 | `delete_shared_expense` | 刪除明細 |
 
 個人支出與回饋方案：
