@@ -9,6 +9,8 @@ import type {
   CreateSharedLedgerInput,
   CreateSharedExpenseInput,
   UpdateSharedExpenseInput,
+  UpdateSharedExpenseAttachmentsInput,
+  StagedImage,
   UpdateSharedLedgerInput,
   SharedExpenseFilters,
   SharedExpenseListResponse,
@@ -319,6 +321,71 @@ export function useUpdateSharedExpense(ledgerId: string) {
     mutationFn: ({ expenseId, input }: { expenseId: string; input: UpdateSharedExpenseInput }) =>
       updateSharedExpense(ledgerId, expenseId, input),
     onSuccess: () => invalidateAfterSharedExpenseUpdate(qc, ledgerId),
+  })
+}
+
+// === Shared expense note & images ===
+
+/**
+ * 要上傳的圖片檔：Web 傳 `Blob`／`File`；React Native 傳 `{ uri, name, type }`
+ * （RN 的 FormData 認得這個形狀）。
+ */
+export type SharedImageFile = Blob | { uri: string; name: string; type: string }
+
+/**
+ * `POST /shared-ledgers/:id/images`（multipart，欄位 `file`）：上傳到暫存區，
+ * 回傳 `StagedImage`。之後在 create／PUT／PATCH attachments 用 `image_upload_ids` 綁定。
+ * 413 `ledger_image_quota_exceeded` 代表帳本圖片空間已滿；415 代表格式不支援。
+ */
+export function uploadSharedImage(ledgerId: string, file: SharedImageFile): Promise<StagedImage> {
+  const form = new FormData()
+  if (typeof Blob !== 'undefined' && file instanceof Blob) {
+    // 沒有檔名的 Blob（例如 canvas.toBlob 的結果）補一個，後端靠內容 sniff，不看副檔名。
+    const name = typeof File !== 'undefined' && file instanceof File && file.name ? file.name : 'image.jpg'
+    form.append('file', file, name)
+  } else {
+    // React Native：FormData.append 接受 { uri, name, type }，DOM 型別不認得所以要轉型。
+    form.append('file', file as unknown as Blob)
+  }
+  return getApiClient()
+    .post<ApiResponse<StagedImage>>(`/shared-ledgers/${ledgerId}/images`, form)
+    .then((r) => r.data)
+}
+
+/** `PATCH /shared-ledgers/:id/expenses/:eid/attachments`：只改共同備註與圖片，不走鎖定規則（還款紀錄也能改）。 */
+export function updateSharedExpenseAttachments(
+  ledgerId: string,
+  expenseId: string,
+  input: UpdateSharedExpenseAttachmentsInput,
+) {
+  return getApiClient().patch<ApiResponse<SharedExpense>>(
+    `/shared-ledgers/${ledgerId}/expenses/${expenseId}/attachments`,
+    input,
+  )
+}
+
+/** 上傳一張圖到帳本暫存區。`mutateAsync(file)` 回傳 `StagedImage`。暫存圖還沒綁定，不需要 invalidate。 */
+export function useUploadSharedImage(ledgerId: string) {
+  return useMutation({
+    mutationFn: (file: SharedImageFile) => uploadSharedImage(ledgerId, file),
+  })
+}
+
+/** 備註與圖片只影響支出本身（列表、單筆、待收款列表），不動金額、帳戶與個人交易。 */
+export function invalidateAfterSharedExpenseAttachmentsUpdate(qc: QueryClient, ledgerId: string) {
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: sharedExpenseKeys.all(ledgerId) }),
+    qc.invalidateQueries({ queryKey: ['shared-ledgers', ledgerId, 'receivables'] }),
+  ])
+}
+
+/** 只改備註與圖片。呼叫 `mutate({ expenseId, input })`。 */
+export function useUpdateSharedExpenseAttachments(ledgerId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ expenseId, input }: { expenseId: string; input: UpdateSharedExpenseAttachmentsInput }) =>
+      updateSharedExpenseAttachments(ledgerId, expenseId, input),
+    onSuccess: () => invalidateAfterSharedExpenseAttachmentsUpdate(qc, ledgerId),
   })
 }
 

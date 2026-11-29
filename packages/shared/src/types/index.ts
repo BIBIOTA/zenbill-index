@@ -596,8 +596,35 @@ export interface SharedExpense {
   expense_transaction_id?: string | null
   /** Whether that linked personal transaction was imported from an invoice (its amount is then locked). */
   linked_transaction_from_invoice?: boolean
+  /** 共同備註：兩人共用的一段純文字（可換行，上限 SHARED_EXPENSE_NOTE_MAX code point）。不是個人交易的備註。 */
+  note: string
+  /** 已綁定的圖片，依上傳順序。list 回應會省略（只有 image_count），get／create／update 才帶。 */
+  images?: SharedExpenseImage[]
+  /** 圖片張數；list 也帶。 */
+  image_count: number
   created_at: string
   updated_at: string
+}
+
+/** 共同支出上已綁定的一張圖。網址是短效簽章網址，不需要 Authorization header。 */
+export interface SharedExpenseImage {
+  id: string
+  url: string
+  thumb_url: string
+  width: number
+  height: number
+  uploaded_by_user_id: string
+  uploaded_by_name: string
+  created_at: string
+}
+
+/** `POST /shared-ledgers/:id/images` 的回應：上傳到暫存區、還沒綁到支出的圖。 */
+export interface StagedImage {
+  upload_id: string
+  url: string
+  thumb_url: string
+  width: number
+  height: number
 }
 
 export interface CreateSharedExpenseInput {
@@ -626,6 +653,15 @@ export interface CreateSharedExpenseInput {
    * 沒有 payment_account_id 時後端會忽略；不送或 null 代表不覆寫，由後端推算。
    */
   country_override?: string | null
+  /** 共同備註；不送 = 空字串。 */
+  note?: string
+  /** 要綁到這筆支出的暫存圖（必須是自己上傳、同一帳本、還在暫存區）。 */
+  image_upload_ids?: string[]
+  /**
+   * 個人交易的備註，只寫到同時建立的個人交易，不存進共同支出。
+   * 沒有 payment_account_id 時後端會忽略；trim 後空白或 null 時維持「共同記帳: 說明」。
+   */
+  personal_note?: string | null
 }
 
 /**
@@ -635,8 +671,30 @@ export interface CreateSharedExpenseInput {
  */
 export type UpdateSharedExpenseInput = Omit<
   CreateSharedExpenseInput,
-  'payment_account_id' | 'merchant_id' | 'personal_category_id' | 'invoice_id' | 'wallet_id' | 'country_override'
->
+  | 'payment_account_id'
+  | 'merchant_id'
+  | 'personal_category_id'
+  | 'invoice_id'
+  | 'wallet_id'
+  | 'country_override'
+  | 'personal_note'
+  | 'note'
+> & {
+  /** 共同備註。PUT 是完整替換：沒帶等於清成空字串，所以一律要送。 */
+  note: string
+  /** 要軟刪除的已綁定圖片（必須屬於這筆支出）。後端先刪再加，再檢查 ≤ 5 張。 */
+  remove_image_ids?: string[]
+}
+
+/**
+ * `PATCH /shared-ledgers/:id/expenses/:eid/attachments`：只改備註與圖片。
+ * 不走鎖定規則，還款紀錄也能改；沒帶的欄位不變。
+ */
+export interface UpdateSharedExpenseAttachmentsInput {
+  note?: string
+  image_upload_ids?: string[]
+  remove_image_ids?: string[]
+}
 
 export interface SharedLedgerSummary {
   total_expenses: number

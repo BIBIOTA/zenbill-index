@@ -199,3 +199,39 @@ describe('pickDefaultSharedLedgerId', () => {
     expect(pickDefaultSharedLedgerId([], 'a')).toBeUndefined()
   })
 })
+
+describe('buildInvoiceSharedExpenseInput — shared note, personal note, images', () => {
+  it.each<[string, Partial<InvoiceSharedExpenseArgs>, Record<string, unknown>]>([
+    ['omits all three when not given', {}, {}],
+    ['carries the shared note', { note: '鮮乳 $89\n吐司 x2 $45' }, { note: '鮮乳 $89\n吐司 x2 $45' }],
+    ['sends an empty shared note when cleared', { note: '' }, { note: '' }],
+    ['carries the personal note', { personal_note: '自己看的' }, { personal_note: '自己看的' }],
+    ['sends an explicit personal_note: null', { personal_note: null }, { personal_note: null }],
+    ['carries the staged image ids', { image_upload_ids: ['up-1', 'up-2'] }, { image_upload_ids: ['up-1', 'up-2'] }],
+    [
+      'keeps the shared and personal notes independent',
+      { note: '共同', personal_note: '個人' },
+      { note: '共同', personal_note: '個人' },
+    ],
+  ])('%s', (_name, overrides, expected) => {
+    const input = build(overrides)
+    for (const key of ['note', 'personal_note', 'image_upload_ids']) {
+      if (key in expected) expect(input).toHaveProperty(key, expected[key])
+      else expect(input).not.toHaveProperty(key)
+    }
+  })
+
+  it('omits image_upload_ids when the list is empty', () => {
+    expect(build({ image_upload_ids: [] })).not.toHaveProperty('image_upload_ids')
+  })
+
+  it('accepts a note of exactly 1000 code points, emoji counting as one', () => {
+    const note = '🍜'.repeat(1000)
+    expect(build({ note }).note).toBe(note)
+  })
+
+  it('rejects a shared note over 1000 code points', () => {
+    const result = buildInvoiceSharedExpenseInput({ ...base, note: 'a'.repeat(1001) })
+    expect(result).toEqual({ ok: false, error: '共同備註最多 1000 字' })
+  })
+})
