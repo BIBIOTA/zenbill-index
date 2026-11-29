@@ -78,7 +78,7 @@ describe('updateSharedExpense', () => {
     } as unknown as shared.ApiClient)
     const input: shared.UpdateSharedExpenseInput = {
       date: '2026-10-26', category: 'food', description: '拉麵', payer_name: 'A',
-      paid_by_owner: true, total_amount: 1350, split_method: 'EQUAL',
+      paid_by_owner: true, total_amount: 1350, split_method: 'EQUAL', note: '',
     }
     await shared.updateSharedExpense('L1', 'E1', input)
     expect(calls).toEqual([['/shared-ledgers/L1/expenses/E1', input]])

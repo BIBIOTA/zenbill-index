@@ -1,5 +1,6 @@
 import type { CreateSharedExpenseInput, ExpenseCategory, SharedLedger, TransactionType } from '../types'
 import { getSharedLedgerPartyDisplayName } from './sharedLedgerDisplay.ts'
+import { SHARED_EXPENSE_NOTE_MAX, noteCount } from './sharedExpenseNote.ts'
 
 /**
  * 「從發票建立」交易時「同時記入共同帳本」的共用邏輯，Web 與 App 共用一份。
@@ -63,6 +64,15 @@ export interface InvoiceSharedExpenseArgs {
   description: string
   category: ExpenseCategory
   split: InvoiceSharedExpenseSplit
+  /** 共同備註（兩人共用，存在共同支出上）；預設值是 `formatInvoiceNote(invoice)`。 */
+  note?: string
+  /**
+   * 個人交易的備註（只有自己看得到，存在同時建立的個人交易上）。和共同備註各自編輯、互不同步。
+   * 空白或 null 時後端維持「共同記帳: 說明」。
+   */
+  personal_note?: string | null
+  /** 要綁到共同支出的暫存圖（`attachmentsDraft.toPayload(state).image_upload_ids`）。 */
+  image_upload_ids?: string[]
 }
 
 export type InvoiceSharedExpenseResult =
@@ -94,6 +104,14 @@ export function buildInvoiceSharedExpenseInput(args: InvoiceSharedExpenseArgs): 
     wallet_id: tx.wallet_id,
     country_override: tx.country_override,
   }
+  if (args.note !== undefined) {
+    if (noteCount(args.note) > SHARED_EXPENSE_NOTE_MAX) {
+      return { ok: false, error: `共同備註最多 ${SHARED_EXPENSE_NOTE_MAX} 字` }
+    }
+    input.note = args.note
+  }
+  if (args.personal_note !== undefined) input.personal_note = args.personal_note
+  if (args.image_upload_ids && args.image_upload_ids.length > 0) input.image_upload_ids = [...args.image_upload_ids]
   if (tx.merchant_id) input.merchant_id = tx.merchant_id
   if (tx.category_id) input.personal_category_id = tx.category_id
 

@@ -70,18 +70,23 @@ export function createApiClient(config: ApiClientConfig) {
     }
   }
 
+  function isFormData(body: unknown): body is FormData {
+    return typeof FormData !== 'undefined' && body instanceof FormData
+  }
+
+  // FormData 不設 Content-Type：讓 runtime（瀏覽器／React Native）自己帶 multipart boundary。
+  // 同一個 FormData 在 refresh 後重送沒問題（不是 stream）。
+  function buildInit(method: string, body: unknown, token: string | null): RequestInit {
+    const headers: Record<string, string> = {}
+    if (!isFormData(body)) headers['Content-Type'] = 'application/json'
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    if (body === undefined) return { method, headers }
+    return { method, headers, body: isFormData(body) ? body : JSON.stringify(body) }
+  }
+
   async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
     const token = await storage.getToken()
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    }
-    if (token) headers['Authorization'] = `Bearer ${token}`
-
-    const res = await fetch(`${baseUrl}${path}`, {
-      method,
-      headers,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    })
+    const res = await fetch(`${baseUrl}${path}`, buildInit(method, body, token))
 
     if (res.status === 401) {
       // Don't try to refresh if this IS the refresh endpoint
@@ -102,16 +107,7 @@ export function createApiClient(config: ApiClientConfig) {
       if (refreshed) {
         // Retry with new token
         const newToken = await storage.getToken()
-        const retryHeaders: Record<string, string> = {
-          'Content-Type': 'application/json',
-        }
-        if (newToken) retryHeaders['Authorization'] = `Bearer ${newToken}`
-
-        const retryRes = await fetch(`${baseUrl}${path}`, {
-          method,
-          headers: retryHeaders,
-          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        })
+        const retryRes = await fetch(`${baseUrl}${path}`, buildInit(method, body, newToken))
 
         if (!retryRes.ok) {
           const retryJson = await retryRes.json()
@@ -155,6 +151,7 @@ export function createApiClient(config: ApiClientConfig) {
       }
       return request<T>('GET', path)
     },
+    /** `body` 是 `FormData` 時送 multipart（不設 Content-Type），否則送 JSON。 */
     post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
     put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
     patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
