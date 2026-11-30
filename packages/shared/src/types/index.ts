@@ -236,6 +236,8 @@ export interface Merchant {
   default_country?: string | null
   /** 商家預設行動支付；和 `default_account_id` 成組帶入（見 `resolveWalletDefault`） */
   default_wallet_id: string | null
+  /** 所屬通路群組 */
+  group_ids: string[]
   created_at: string
   updated_at: string
 }
@@ -250,6 +252,8 @@ export interface CreateMerchantInput {
   default_country?: string | null
   /** 商家預設行動支付；null 清除 */
   default_wallet_id?: string | null
+  /** 所屬通路群組；PUT 有給就整筆取代，沒給不動 */
+  group_ids?: string[]
 }
 
 // === Wallet（行動支付）===

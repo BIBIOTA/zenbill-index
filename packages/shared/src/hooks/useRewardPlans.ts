@@ -37,6 +37,25 @@ export const rewardProgressKeys = {
     ['accounts', 'reward-progress', 'recommendation', params] as const,
 }
 
+/**
+ * 權益組（`/reward-benefit-sets`）。帳戶所屬權益組（`GET /accounts/:id/benefit-set`）也放在這底下，
+ * 讓權益組與切換的寫入一次刷新（不放在 `['accounts']` 底下，交易寫入不影響它）。
+ */
+export const benefitSetKeys = {
+  all: ['reward-benefit-sets'] as const,
+  list: ['reward-benefit-sets', 'list'] as const,
+  detail: (setId: string) => ['reward-benefit-sets', 'detail', setId] as const,
+  switches: (setId: string) => ['reward-benefit-sets', 'switches', setId] as const,
+  account: (accountId: string) => ['reward-benefit-sets', 'account', accountId] as const,
+}
+
+/** 通路群組（`/merchant-groups`）；回應帶 `plan_ids`，所以方案寫入也要刷新。 */
+export const merchantGroupKeys = {
+  all: ['merchant-groups'] as const,
+  list: ['merchant-groups', 'list'] as const,
+  detail: (groupId: string) => ['merchant-groups', 'detail', groupId] as const,
+}
+
 /** 送 `period` 或 `from`+`to` 擇一（有 `from`/`to` 就不送 `period`），省略 undefined。 */
 export function normalizeRewardSummaryParams(params: RewardSummaryParams): RewardSummaryParams {
   const out: RewardSummaryParams = {}
@@ -52,10 +71,30 @@ export function normalizeRewardSummaryParams(params: RewardSummaryParams): Rewar
 
 /** 寫入後要刷新的 query；hook 與測試共用同一份，避免 key 漂移。 */
 export const rewardInvalidators = {
-  /** 方案新增／修改／刪除／複製：方案清單與明細，加上所有進度。 */
+  /**
+   * 方案新增／修改／刪除／複製：方案清單與明細、通路群組的 `plan_ids`，
+   * 加上所有進度（含總回饋率、刷卡建議）。
+   */
   plans: (qc: QueryClient) => {
     qc.invalidateQueries({ queryKey: rewardPlanKeys.all })
+    qc.invalidateQueries({ queryKey: merchantGroupKeys.all })
     qc.invalidateQueries({ queryKey: rewardProgressKeys.all })
+  },
+  /** 權益組新增／修改／刪除：帳戶、權益可能改變 → 權益組、同一張卡、計入結果都要重算。 */
+  benefitSets: (qc: QueryClient) => {
+    qc.invalidateQueries({ queryKey: benefitSetKeys.all })
+    rewardInvalidators.plans(qc)
+  },
+  /** 切換紀錄新增／刪除：目前權益、切換列表，以及屬於權益的方案計入結果。 */
+  benefitSwitches: (qc: QueryClient) => {
+    qc.invalidateQueries({ queryKey: benefitSetKeys.all })
+    qc.invalidateQueries({ queryKey: rewardPlanKeys.all })
+    qc.invalidateQueries({ queryKey: rewardProgressKeys.all })
+  },
+  /** 通路群組新增／改名／改成員／刪除，或商家改 `group_ids`：群組、商家的 `group_ids`、計入結果。 */
+  merchantGroups: (qc: QueryClient) => {
+    qc.invalidateQueries({ queryKey: ['merchants'] })
+    rewardInvalidators.plans(qc)
   },
   /** 手動標記、商家預設國家等只影響計算結果的寫入：所有進度。 */
   progress: (qc: QueryClient) => {
