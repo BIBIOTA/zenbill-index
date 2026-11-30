@@ -1,7 +1,8 @@
 /**
  * Thin HTTP client for the ZenBill API surface open to agent tokens: the
- * shared ledger, and (ADR 0005) the agent's own personal expenses plus the
- * reward-plan progress they feed.
+ * shared ledger, (ADR 0005) the agent's own personal expenses plus the
+ * reward-plan progress they feed, and (reward:write) the reward plans, 權益組,
+ * 切換紀錄 and 通路群組 themselves, plus 刷卡建議.
  *
  * Deliberately holds no business rules. Every limit that matters — what an
  * agent token may reach, that a shared expense never links to a personal
@@ -180,21 +181,169 @@ export interface CreateMerchantBody {
   default_wallet_id?: string
 }
 
-export interface RewardPlan {
-  id: string
+export type RewardPeriodType = 'billing_cycle' | 'calendar_month' | 'calendar_quarter' | 'whole_validity'
+export type RewardLocationType = 'any' | 'domestic' | 'overseas' | 'countries'
+export type RewardInclusionMode = 'auto' | 'manual'
+export type RewardDayCondition = 'any' | 'weekday' | 'holiday'
+export type BenefitResolution = 'transaction_date' | 'month_end'
+
+/**
+ * Body of POST /reward-plans and PUT /reward-plans/:id. PUT replaces the
+ * whole plan: a key left out is reset (lists emptied, nullable fields
+ * cleared), so updates always send a complete body built from a fresh GET.
+ */
+export interface RewardPlanBody {
   name: string
   rate: number
   cap_amount: number | null
   unit_label: string
   currency: string
-  period_type: string
+  period_type: RewardPeriodType
   starts_on: string | null
   ends_on: string | null
-  location_type: string
+  location_type: RewardLocationType
   countries: string[]
   min_single_amount: number | null
-  inclusion_mode: string
+  inclusion_mode: RewardInclusionMode
+  note: string | null
   account_ids: string[]
+  merchant_ids: string[]
+  excluded_merchant_ids: string[]
+  wallet_ids: string[]
+  excluded_wallet_ids: string[]
+  /** 所屬權益; null = applies whatever 權益 is selected. */
+  benefit_id: string | null
+  day_condition: RewardDayCondition
+  /** 通路群組 used as 指定商家 / 排除商家. */
+  merchant_group_ids: string[]
+  excluded_merchant_group_ids: string[]
+}
+
+export interface RewardPlan extends RewardPlanBody {
+  id: string
+  /** day_condition is not any and this year's holiday calendar is not imported (weekends only). */
+  holiday_calendar_missing: boolean
+  created_at: string
+  updated_at: string
+}
+
+/** 通路群組: a user-named set of merchants that plans can designate or exclude. */
+export interface MerchantGroup {
+  id: string
+  name: string
+  merchant_ids: string[]
+  /** Plans that designate or exclude this group. */
+  plan_ids: string[]
+  created_at: string
+  updated_at: string
+}
+
+export interface MerchantGroupBody {
+  name: string
+  merchant_ids: string[]
+}
+
+export interface Benefit {
+  id: string
+  name: string
+  sort_order: number
+}
+
+/** 權益組: a card's switchable 權益 sharing one 目前權益. */
+export interface BenefitSet {
+  id: string
+  name: string
+  resolution: BenefitResolution
+  account_ids: string[]
+  benefits: Benefit[]
+  current_benefit_id: string | null
+  current_effective_on: string | null
+  created_at: string
+  updated_at: string
+}
+
+/**
+ * Body of POST /reward-benefit-sets and PUT /reward-benefit-sets/:id.
+ * `benefits` is the complete list in order: an entry with id keeps (renames)
+ * that 權益, one without adds a new one, and an existing 權益 left out is
+ * deleted together with its switches (409 when a plan still uses it).
+ */
+export interface BenefitSetBody {
+  name: string
+  resolution: BenefitResolution
+  account_ids: string[]
+  benefits: { id?: string; name: string }[]
+}
+
+/** 切換紀錄. */
+export interface BenefitSwitch {
+  id: string
+  benefit_set_id: string
+  benefit_id: string
+  benefit_name: string
+  effective_on: string
+  created_by_actor: 'user' | 'agent'
+  created_by_agent_name: string | null
+  created_at: string
+}
+
+export interface RecommendationQuery {
+  merchant_id?: string
+  /** Free text for a shop not set up as a merchant; the server only echoes it. */
+  q?: string
+  country?: string
+  amount?: number
+  currency?: string
+}
+
+export interface RecommendationPlan {
+  plan_id: string
+  name: string
+  rate: number
+  unit_label: string
+  currency: string
+  status: 'counted' | 'partially_capped' | 'capped'
+  reward: number | null
+  remaining_spend: number | null
+  min_single_amount_note: number | null
+  needs_manual_mark: boolean
+}
+
+export interface RecommendationBenefit {
+  benefit_set_id: string
+  resolution: BenefitResolution
+  best_benefit_id: string
+  best_benefit_name: string
+  current_benefit_id: string | null
+  current_benefit_name: string | null
+  needs_switch: boolean
+}
+
+export interface RecommendationCombo {
+  account_ids: string[]
+  card_label: string
+  wallet: { id: string; name: string } | null
+  equivalent_wallets: { id: string; name: string }[]
+  /** In the query currency; null without an amount. */
+  reward_amount: number | null
+  reward_rate: number
+  plans: RecommendationPlan[]
+  benefit: RecommendationBenefit | null
+  benefit_alternatives: {
+    benefit_id: string
+    benefit_name: string
+    reward_amount: number | null
+    reward_rate: number
+  }[]
+}
+
+/** 刷卡建議, combos ranked best first. */
+export interface Recommendation {
+  country: string
+  overseas: boolean
+  amount: number | null
+  currency: string | null
+  combos: RecommendationCombo[]
 }
 
 export interface RewardProgress {
@@ -448,6 +597,86 @@ export class ZenBillClient {
     )
   }
 
+  // --- Reward plans, 權益組 and 通路群組 (reward:read / reward:write) ---
+
+  async listRewardPlans(): Promise<RewardPlan[]> {
+    return this.request<RewardPlan[]>('GET', '/reward-plans')
+  }
+
+  async getRewardPlan(planId: string): Promise<RewardPlan> {
+    return this.request<RewardPlan>('GET', `/reward-plans/${planId}`)
+  }
+
+  async createRewardPlan(body: Partial<RewardPlanBody>): Promise<RewardPlan> {
+    return this.request<RewardPlan>('POST', '/reward-plans', body)
+  }
+
+  /** Replaces the whole plan — send a complete body (see RewardPlanBody). */
+  async updateRewardPlan(planId: string, body: RewardPlanBody): Promise<RewardPlan> {
+    return this.request<RewardPlan>('PUT', `/reward-plans/${planId}`, body)
+  }
+
+  async listMerchantGroups(): Promise<MerchantGroup[]> {
+    return this.request<MerchantGroup[]>('GET', '/merchant-groups')
+  }
+
+  async getMerchantGroup(groupId: string): Promise<MerchantGroup> {
+    return this.request<MerchantGroup>('GET', `/merchant-groups/${groupId}`)
+  }
+
+  async createMerchantGroup(body: MerchantGroupBody): Promise<MerchantGroup> {
+    return this.request<MerchantGroup>('POST', '/merchant-groups', body)
+  }
+
+  /** Replaces the name and the whole member list. */
+  async updateMerchantGroup(groupId: string, body: MerchantGroupBody): Promise<MerchantGroup> {
+    return this.request<MerchantGroup>('PUT', `/merchant-groups/${groupId}`, body)
+  }
+
+  async listBenefitSets(): Promise<BenefitSet[]> {
+    return this.request<BenefitSet[]>('GET', '/reward-benefit-sets')
+  }
+
+  async getBenefitSet(setId: string): Promise<BenefitSet> {
+    return this.request<BenefitSet>('GET', `/reward-benefit-sets/${setId}`)
+  }
+
+  async createBenefitSet(body: BenefitSetBody): Promise<BenefitSet> {
+    return this.request<BenefitSet>('POST', '/reward-benefit-sets', body)
+  }
+
+  /** Replaces the whole set — see BenefitSetBody for how benefits are matched. */
+  async updateBenefitSet(setId: string, body: BenefitSetBody): Promise<BenefitSet> {
+    return this.request<BenefitSet>('PUT', `/reward-benefit-sets/${setId}`, body)
+  }
+
+  /** Newest effective_on first. */
+  async listBenefitSwitches(setId: string): Promise<BenefitSwitch[]> {
+    return this.request<BenefitSwitch[]>('GET', `/reward-benefit-sets/${setId}/switches`)
+  }
+
+  /** effective_on omitted = today (Taipei); a future day is refused. */
+  async createBenefitSwitch(setId: string, benefitId: string, effectiveOn?: string): Promise<BenefitSwitch> {
+    return this.request<BenefitSwitch>('POST', `/reward-benefit-sets/${setId}/switches`, {
+      benefit_id: benefitId,
+      ...(effectiveOn ? { effective_on: effectiveOn } : {}),
+    })
+  }
+
+  async deleteBenefitSwitch(setId: string, switchId: string): Promise<void> {
+    await this.request<null>('DELETE', `/reward-benefit-sets/${setId}/switches/${switchId}`)
+  }
+
+  async getRewardRecommendations(q: RecommendationQuery): Promise<Recommendation> {
+    const query = new URLSearchParams()
+    for (const key of ['merchant_id', 'q', 'country', 'amount', 'currency'] as const) {
+      const v = q[key]
+      if (v !== undefined && v !== '') query.set(key, String(v))
+    }
+    const qs = query.toString()
+    return this.request<Recommendation>('GET', `/reward-recommendations${qs ? `?${qs}` : ''}`)
+  }
+
   async setRewardMark(planId: string, transactionId: string, included: boolean): Promise<void> {
     await this.request<null>('PUT', `/reward-plans/${planId}/marks/${transactionId}`, { included })
   }
@@ -479,11 +708,25 @@ export class ZenBillClient {
     }
 
     if (!response.ok) {
-      throw new ZenBillApiError(response.status, explain(response.status, envelope.message))
+      throw new ZenBillApiError(
+        response.status,
+        explain(response.status, envelope.message) + conflictPlans(response.status, envelope.data),
+      )
     }
 
     return envelope.data as T
   }
+}
+
+/**
+ * A 409 from the reward API carries the plans in the way (a merchant group or
+ * 權益 still used by them); name them so the agent can say which.
+ */
+function conflictPlans(status: number, data: unknown): string {
+  if (status !== 409) return ''
+  const ids = (data as { plan_ids?: unknown } | null | undefined)?.plan_ids
+  if (!Array.isArray(ids) || ids.length === 0) return ''
+  return ` (used by reward plan(s): ${ids.join(', ')})`
 }
 
 /**

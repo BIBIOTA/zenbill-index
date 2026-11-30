@@ -31,7 +31,9 @@
 | 新建商家 | 修改／刪除**人建的**交易 |
 | 新增 **EXPENSE**（餘額同步更新） | 對人建的交易做回饋方案標記 |
 | 修改／刪除 **agent 自己建的**支出 | 刪除已屬於共同支出的交易 |
-| 查回饋方案進度；對自己建的支出標記計入 | 建立／修改回饋方案 |
+| 查回饋方案進度；對自己建的支出標記計入 | 刪除或複製回饋方案、權益組、通路群組 |
+| （`reward:write`）建立／修改**任何**回饋方案、權益組、通路群組 | 刪除人或其他 agent 記的切換紀錄 |
+| （`reward:write`）記切換紀錄（可補記過去）、刪自己記的 | 修改商家（含 `group_ids`；`PUT /merchants` 不開放） |
 
 這些限制**由後端強制執行**。這個 MCP server 不提供帳本寫入工具、工具參數也不暴露 `payment_account_id` 之類的欄位，但那只是縱深防禦——安全性不依賴這一層。
 
@@ -64,6 +66,9 @@ docker exec -it zenbill_api /app/agent_token issue \
 | `merchant:write` | 列出、新建商家 |
 | `reward:read` | 方案與進度 |
 | `reward:mark` | 對 agent 建的交易做計入標記（`create_expense` 的 `reward_plan_ids` 需要） |
+| `reward:write` | 建立／修改回饋方案（任何方案，不能刪、不能複製）、權益組、通路群組；記切換紀錄、刪自己記的切換 |
+
+`reward:read` 也涵蓋權益組、切換紀錄、通路群組與刷卡建議（`/reward-recommendations`）。
 
 兩組 scope 可以放在同一把 token，也可以分開兩個 MCP server 實例各用一把；工具不會因缺 scope 而消失，只是呼叫時回 `missing required scope`。
 
@@ -135,6 +140,23 @@ pnpm --filter @zenbill/mcp-server build
 | `list_reward_progress` | `account_id?`、`offset?`（需 `account_id`） | 方案進度總覽：已刷、上限、剩餘可刷、預估回饋 |
 | `get_reward_plan_progress` | `plan_id`、`offset?`、`transactions?`（`none`/`included`/`all`）、`limit?` | 單一方案某期進度，可列計入／不計入明細 |
 | `get_reward_summary` | `account_id`、`from?` + `to?`（成對）或 `period?`（`current`/`previous`）、`scope?`（`all`/`overseas`） | 總回饋率：同一張卡（共用方案的帳戶）在區間內的預估總回饋、消費、毛回饋率、扣國外交易服務費後的淨回饋率，與各方案貢獻（封頂標 `[CAPPED]`）；唯讀 |
+
+回饋方案設定、權益與通路群組（`reward:read`；寫入需 `reward:write`）：
+
+| 工具 | 參數 | 用途 |
+|---|---|---|
+| `list_reward_plans` | `account_id?`、`query?` | 方案設定（回饋率、上限、期間、帳戶、所屬權益、日期條件、指定／排除），以名稱顯示 |
+| `create_reward_plan` | `name`、`rate`、`currency`、`period_type`、`account_ids` + 選填欄位（`benefit_id`、`day_condition`、`merchant_group_ids`…） | 新增方案 |
+| `update_reward_plan` | `plan_id` + 要改的欄位（`null` 清除） | 先 GET 再合併後 PUT，沒給的欄位不變；給了的清單整筆取代 |
+| `list_merchant_groups` | `query?` | 通路群組、成員、使用中的方案 |
+| `create_merchant_group` | `name`、`merchant_ids?` | 新增群組 |
+| `update_merchant_group` | `group_id`、`name?`、`add_merchant_ids?`／`remove_merchant_ids?` 或 `merchant_ids?` | 先 GET 再合併：改名、加入／移除商家 |
+| `list_benefit_sets` | `include_switches?`、`switches_limit?` | 權益組、權益 id、判定方式、目前權益；可附切換紀錄（含記錄者） |
+| `create_benefit_set` | `name`、`resolution?`、`account_ids`、`benefits` | 新增權益組 |
+| `update_benefit_set` | `benefit_set_id`（UUID 或名稱）、`name?`、`resolution?`、`account_ids?`、`add_benefits?`、`rename_benefits?`、`remove_benefits?` | 先 GET 再合併；沒提到的權益保留原 id |
+| `record_benefit_switch` | `benefit_set_id`（UUID 或名稱）、`benefit`（UUID 或名稱）、`effective_on?` | 記切換（預設今天，可補記過去）；同日已有紀錄時列出那筆 |
+| `delete_benefit_switch` | `benefit_set_id`、`switch_id` | 只能刪本 token 記的切換 |
+| `get_reward_recommendations` | `merchant_id?` 或 `q?`、`country?`、`amount?` + `currency?`、`limit?` | 刷卡建議：排名、卡 × 行動支付、回饋、需切換權益、需手動計入、海外服務費提醒；唯讀 |
 
 **金額是帳戶幣別的儲存值**：日幣帳戶記日圓（¥1000 → `amount: 1000`）；台幣卡在國外刷，`amount` 記台幣，另帶 `original_amount` + `original_currency`。方案進度一律以方案幣別計，未扣除退款。
 
