@@ -78,7 +78,7 @@ export function holidayCalendarNote(plan: Partial<Pick<RewardPlan, 'holiday_cale
 export function formatBenefitSwitchRecorder(sw: Pick<BenefitSwitch, 'created_by_actor' | 'created_by_agent_name'>): string | null {
   if (sw.created_by_actor !== 'agent') return null
   const name = sw.created_by_agent_name?.trim()
-  return name ? `${name}記錄` : 'agent 記錄'
+  return name ? `${name}記錄` : 'Agent 記錄'
 }
 
 /** 權益組目前權益的名稱；沒有目前權益時 null（UI 顯示 `BENEFIT_NOT_SET_NOTE`）。 */
