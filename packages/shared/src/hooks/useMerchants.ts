@@ -1,7 +1,32 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { getApiClient } from '../api/client.ts'
 import type { Merchant, ApiResponse, CreateMerchantInput } from '../types/index.ts'
 import { rewardInvalidators } from './useRewardPlans.ts'
+
+/** 商家寫入後要刷新的 query；hook 與測試共用同一份。 */
+export const merchantInvalidators = {
+  /** 新增：有帶群組時，那些群組的方案立刻涵蓋它 → 重算。 */
+  created: (qc: QueryClient, input: Pick<CreateMerchantInput, 'group_ids'>) => {
+    if (input.group_ids?.length) rewardInvalidators.merchantGroups(qc)
+    else qc.invalidateQueries({ queryKey: ['merchants'] })
+  },
+  /**
+   * 修改：default_country 影響消費國家推導 → 進度；有帶 `group_ids`（整筆取代群組）時
+   * 群組成員與方案涵蓋範圍也變。
+   */
+  updated: (qc: QueryClient, input: Partial<Pick<CreateMerchantInput, 'group_ids'>>) => {
+    if (input.group_ids !== undefined) {
+      rewardInvalidators.merchantGroups(qc)
+      return
+    }
+    qc.invalidateQueries({ queryKey: ['merchants'] })
+    rewardInvalidators.progress(qc)
+  },
+  /** 刪除：CASCADE 移除方案的指定／排除商家名單與群組成員。 */
+  deleted: (qc: QueryClient) => {
+    rewardInvalidators.merchantGroups(qc)
+  },
+}
 
 export function useMerchants() {
   const api = getApiClient()
@@ -17,7 +42,7 @@ export function useCreateMerchant() {
   return useMutation({
     mutationFn: (input: CreateMerchantInput) =>
       api.post<ApiResponse<Merchant>>('/merchants', input),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['merchants'] }),
+    onSuccess: (_res, input) => merchantInvalidators.created(qc, input),
   })
 }
 
@@ -27,11 +52,7 @@ export function useUpdateMerchant() {
   return useMutation({
     mutationFn: ({ id, ...input }: Partial<CreateMerchantInput> & { id: string }) =>
       api.put<ApiResponse<Merchant>>(`/merchants/${id}`, input),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['merchants'] })
-      // default_country 影響消費國家推導 → 回饋方案的地點條件
-      rewardInvalidators.progress(qc)
-    },
+    onSuccess: (_res, vars) => merchantInvalidators.updated(qc, vars),
   })
 }
 
@@ -56,10 +77,6 @@ export function useDeleteMerchant() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: string) => api.delete<ApiResponse<null>>(`/merchants/${id}`),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['merchants'] })
-      // 刪除商家會 CASCADE 移除方案的指定／排除商家名單
-      rewardInvalidators.plans(qc)
-    },
+    onSuccess: () => merchantInvalidators.deleted(qc),
   })
 }

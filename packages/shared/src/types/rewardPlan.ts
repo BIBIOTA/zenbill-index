@@ -23,6 +23,9 @@ export type RewardInclusionMode = 'auto' | 'manual'
 /** 顯示用單位；1 點視為 1 元，不換算。 */
 export type RewardUnitLabel = '元' | '點'
 
+/** 日期條件：`weekday` 只算非假日、`holiday` 只算假日（週末＋國定假日；補班日算平日）。 */
+export type RewardDayCondition = 'any' | 'weekday' | 'holiday'
+
 export interface RewardPlan {
   id: string
   user_id: string
@@ -55,6 +58,15 @@ export interface RewardPlan {
   wallet_ids: string[]
   /** 排除行動支付；交易沒有行動支付時視為不在名單內 */
   excluded_wallet_ids: string[]
+  /** 所屬權益；null = 不分權益、永遠有效 */
+  benefit_id: string | null
+  day_condition: RewardDayCondition
+  /** 指定通路群組；和 `merchant_ids` 合起來算「指定商家」 */
+  merchant_group_ids: string[]
+  /** 排除通路群組；和 `excluded_merchant_ids` 任一命中即排除 */
+  excluded_merchant_group_ids: string[]
+  /** `day_condition ≠ any` 且今年的行事曆未匯入（暫以週末判斷）→ UI 顯示「假日資料未匯入」 */
+  holiday_calendar_missing: boolean
   created_at: string
   updated_at: string
 }
@@ -79,6 +91,13 @@ export interface RewardPlanInput {
   excluded_merchant_ids?: string[]
   wallet_ids?: string[]
   excluded_wallet_ids?: string[]
+  /** 方案 `account_ids` 必須是該權益組帳戶的子集，否則 400 */
+  benefit_id?: string | null
+  /** 預設 `any` */
+  day_condition?: RewardDayCondition
+  /** 同一群組不能同時指定與排除 */
+  merchant_group_ids?: string[]
+  excluded_merchant_group_ids?: string[]
 }
 
 /** 一條方案在某個計算期間的進度（帳戶頁、總覽共用；不含明細）。 */
@@ -109,6 +128,11 @@ export interface RewardProgress {
   converted: boolean
   /** 永遠 true：不扣退款與 INCOME → UI 顯示「未扣除退款」 */
   excludes_refunds: boolean
+  /**
+   * 方案沒有 `benefit_id` 時 null；有權益但今天未選用（或尚無切換紀錄）時 false
+   * → 收進「其他權益」區塊（見 `splitProgressByBenefit`）。
+   */
+  benefit_active_today: boolean | null
 }
 
 /** 方案明細中的一筆交易。 */
@@ -222,6 +246,27 @@ export interface WalletRef {
   name: string
 }
 
+/** 可切換權益的卡：這列以哪個權益計算、要不要切換。 */
+export interface RecommendationBenefit {
+  benefit_set_id: string
+  resolution: BenefitResolution
+  best_benefit_id: string
+  best_benefit_name: string
+  /** 今天選用的權益；尚無切換紀錄時 null（此時 `needs_switch` 為 true） */
+  current_benefit_id: string | null
+  current_benefit_name: string | null
+  needs_switch: boolean
+}
+
+/** 同一付款組合在各權益下的回饋（依回饋高→低，含最佳那個）。 */
+export interface RecommendationBenefitAlternative {
+  benefit_id: string
+  benefit_name: string
+  /** 查詢幣別；沒輸入金額時 null */
+  reward_amount: number | null
+  reward_rate: number
+}
+
 /** 付款組合：同一張卡 × 行動支付（`wallet` null = 實體卡）。 */
 export interface RecommendationCombo {
   account_ids: string[]
@@ -232,7 +277,12 @@ export interface RecommendationCombo {
   /** 查詢幣別；沒輸入金額時 null */
   reward_amount: number | null
   reward_rate: number
+  /** 有權益組時代表最佳權益（加上不分權益的方案） */
   plans: RecommendationPlan[]
+  /** 卡沒有權益組時 null */
+  benefit: RecommendationBenefit | null
+  /** 沒有權益組時為空陣列 */
+  benefit_alternatives: RecommendationBenefitAlternative[]
 }
 
 /** 刷卡建議；`combos` 由好到差排序。 */
@@ -252,4 +302,93 @@ export interface RewardRecommendationParams {
   amount?: number
   /** 有 amount 才送 */
   currency?: string
+}
+
+// === 權益組、切換紀錄（/reward-benefit-sets）===
+
+/** 判定方式：`transaction_date` 依消費當天；`month_end` 整個自然月取月底選用的權益。 */
+export type BenefitResolution = 'transaction_date' | 'month_end'
+
+export interface Benefit {
+  id: string
+  name: string
+  sort_order: number
+}
+
+/** 權益組；`GET /reward-benefit-sets` 依建立時間舊→新。 */
+export interface BenefitSet {
+  id: string
+  name: string
+  resolution: BenefitResolution
+  account_ids: string[]
+  /** 依 `sort_order` */
+  benefits: Benefit[]
+  /** 今天（台灣日期）選用的權益；`month_end` 也回今天選用的那個。尚無紀錄時 null */
+  current_benefit_id: string | null
+  current_effective_on: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** 權益組 body 裡的一個權益：帶 `id` = 既有權益（可改名），不帶 = 新增。 */
+export interface BenefitInput {
+  id?: string
+  name: string
+}
+
+/**
+ * `POST /reward-benefit-sets`、`PUT /reward-benefit-sets/:id` 的 body。
+ * `benefits` 是完整清單，陣列順序即 `sort_order`；PUT 中缺少的既有權益視為刪除
+ * （有方案掛著 → 409 `{ plan_ids }`，用 `getConflictPlanIds` 取）。
+ */
+export interface BenefitSetInput {
+  /** 1–100 字 */
+  name: string
+  resolution: BenefitResolution
+  /** ≥ 1 個本人帳戶 */
+  account_ids: string[]
+  /** 權益名稱 1–50 字、組內不重複 */
+  benefits: BenefitInput[]
+}
+
+export type BenefitSwitchActor = 'user' | 'agent'
+
+/** 切換紀錄；`GET .../switches` 依 `effective_on` 新→舊。 */
+export interface BenefitSwitch {
+  id: string
+  benefit_set_id: string
+  benefit_id: string
+  benefit_name: string
+  effective_on: string
+  created_by_actor: BenefitSwitchActor
+  /** agent token 的名稱（例如「水豚君」）；使用者記的為 null */
+  created_by_agent_name: string | null
+  created_at: string
+}
+
+/** `POST /reward-benefit-sets/:id/switches` 的 body；同組同日已有紀錄 → 409。 */
+export interface BenefitSwitchInput {
+  benefit_id: string
+  /** 選填，預設今天；不可晚於今天（400） */
+  effective_on?: string
+}
+
+// === 通路群組（/merchant-groups）===
+
+/** 使用者自訂的一組商家；`GET /merchant-groups` 依名稱排序。 */
+export interface MerchantGroup {
+  id: string
+  name: string
+  merchant_ids: string[]
+  /** 指定或排除這個群組的方案（刪除確認用） */
+  plan_ids: string[]
+  created_at: string
+  updated_at: string
+}
+
+/** `POST /merchant-groups`、`PUT /merchant-groups/:id` 的 body；PUT 整筆取代成員。名稱重複 → 409。 */
+export interface MerchantGroupInput {
+  /** 1–50 字、使用者內唯一 */
+  name: string
+  merchant_ids: string[]
 }
