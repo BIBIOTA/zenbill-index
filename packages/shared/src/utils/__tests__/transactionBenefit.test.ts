@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api/client'
-import type { BenefitSet } from '../../types'
+import type { BenefitSet, BenefitSwitch } from '../../types'
 import {
   benefitDraftReducer,
   benefitFieldFor,
@@ -18,6 +18,10 @@ import {
   MONTH_BENEFIT_SAVE_FAILED,
   resolveMerchantDefaultBenefit,
   resolveTransactionBenefit,
+  isFutureBenefitMonth,
+  switchBenefitOn,
+  SWITCH_BENEFIT_NONE_PLACEHOLDER,
+  FUTURE_MONTH_BENEFIT_NOTE,
 } from '../transactionBenefit'
 
 const set = (over: Partial<BenefitSet>): BenefitSet => ({
@@ -256,9 +260,43 @@ describe('resolveTransactionBenefit', () => {
     expect(r.placeholder).toBe('依切換紀錄：樂饗購')
   })
 
-  it('override: no switch record yet → no placeholder', () => {
+  it('override: no switch record yet → 尚未設定 placeholder', () => {
     const r = resolveTransactionBenefit({ accountId: 'richart', merchant: null, benefitSets: sets, draft: null })
+    expect(r.placeholder).toBe(SWITCH_BENEFIT_NONE_PLACEHOLDER)
+  })
+
+  it('override: no switch record on the transaction date → 尚未設定 placeholder even if the set has a current benefit', () => {
+    const r = resolveTransactionBenefit({
+      accountId: 'cube',
+      merchant: null,
+      benefitSets: sets,
+      draft: null,
+      switchBenefitId: null,
+    })
+    expect(r.placeholder).toBe(SWITCH_BENEFIT_NONE_PLACEHOLDER)
+  })
+
+  it('override: a value hides the placeholder', () => {
+    const r = resolveTransactionBenefit({
+      accountId: 'cube',
+      merchant: null,
+      benefitSets: sets,
+      draft: { accountId: 'cube', benefitId: 'digital' },
+      switchBenefitId: null,
+    })
     expect(r.placeholder).toBeNull()
+  })
+
+  it('override: month args do not lock the field', () => {
+    const r = resolveTransactionBenefit({
+      accountId: 'cube',
+      merchant: null,
+      benefitSets: sets,
+      draft: null,
+      month: '2027-01',
+      today: new Date(2026, 11, 3),
+    })
+    expect(r.monthEditable).toBe(true)
   })
 
   it('override: user pick wins over merchant default, including an explicit empty pick', () => {
@@ -325,10 +363,104 @@ describe('resolveTransactionBenefit', () => {
     expect(r.monthChange).toBeNull()
   })
 
+  it('month: current or past month is editable', () => {
+    for (const month of ['2026-12', '2026-11']) {
+      const r = resolveTransactionBenefit({
+        accountId: 'unicard',
+        merchant: null,
+        benefitSets: sets,
+        draft: { accountId: 'unicard', benefitId: 'up' },
+        monthBenefitId: 'any',
+        month,
+        today: new Date(2026, 11, 3),
+      })
+      expect(r.monthEditable).toBe(true)
+      expect(r.monthChange).toEqual({ setId: 'uni-set', benefitId: 'up' })
+    }
+  })
+
+  it('month: future month is locked — shows the resolved benefit, ignores picks, never changes', () => {
+    const r = resolveTransactionBenefit({
+      accountId: 'unicard',
+      merchant: null,
+      benefitSets: sets,
+      draft: { accountId: 'unicard', benefitId: 'up' },
+      monthBenefitId: 'any',
+      month: '2027-01',
+      today: new Date(2026, 11, 31, 23, 59),
+    })
+    expect(r).toMatchObject({ mode: 'month', value: 'any', monthEditable: false, monthChange: null })
+    expect(r.payloadBenefitId).toBeUndefined()
+  })
+
+  it('month: without month arg stays editable (backward compatible)', () => {
+    const r = resolveTransactionBenefit({
+      accountId: 'unicard',
+      merchant: null,
+      benefitSets: sets,
+      draft: null,
+      monthBenefitId: 'any',
+    })
+    expect(r.monthEditable).toBe(true)
+  })
+
   it('month: month benefit still loading → value null, no change', () => {
     const r = resolveTransactionBenefit({ accountId: 'unicard', merchant: null, benefitSets: sets, draft: null })
     expect(r.value).toBeNull()
     expect(r.monthChange).toBeNull()
+  })
+})
+
+describe('isFutureBenefitMonth', () => {
+  const today = new Date(2026, 11, 3)
+  it('only months after the current local month are future', () => {
+    expect(isFutureBenefitMonth('2027-01', today)).toBe(true)
+    expect(isFutureBenefitMonth('2026-12', today)).toBe(false)
+    expect(isFutureBenefitMonth('2026-11', today)).toBe(false)
+  })
+  it('uses the local month at the year boundary', () => {
+    expect(isFutureBenefitMonth('2027-01', new Date(2026, 11, 31, 23, 59))).toBe(true)
+    expect(isFutureBenefitMonth('2027-01', new Date(2027, 0, 1, 0, 1))).toBe(false)
+  })
+})
+
+describe('switchBenefitOn', () => {
+  const sw = (benefit_id: string, effective_on: string): BenefitSwitch => ({
+    id: `${benefit_id}-${effective_on}`,
+    benefit_set_id: 'cube-set',
+    benefit_id,
+    benefit_name: benefit_id,
+    effective_on,
+    created_by_actor: 'user',
+    created_by_agent_name: null,
+    created_at: '',
+  })
+  // 依 effective_on 新→舊（同 API）
+  const switches = [sw('dining', '2026-11-15'), sw('digital', '2026-10-01')]
+
+  it('takes the latest switch effective on or before the date', () => {
+    expect(switchBenefitOn(switches, '2026-12-03')).toBe('dining')
+    expect(switchBenefitOn(switches, '2026-11-15')).toBe('dining')
+    expect(switchBenefitOn(switches, '2026-11-14')).toBe('digital')
+    expect(switchBenefitOn(switches, '2026-10-01')).toBe('digital')
+  })
+
+  it('no switch on or before the date → null', () => {
+    expect(switchBenefitOn(switches, '2026-09-30')).toBeNull()
+    expect(switchBenefitOn([], '2026-12-03')).toBeNull()
+  })
+
+  it('does not rely on list order', () => {
+    expect(switchBenefitOn([...switches].reverse(), '2026-12-03')).toBe('dining')
+  })
+
+  it('compares calendar days only (date or timestamp input)', () => {
+    expect(switchBenefitOn(switches, '2026-11-15T00:00:00Z')).toBe('dining')
+    expect(switchBenefitOn([sw('dining', '2026-11-15T00:00:00Z')], '2026-11-15')).toBe('dining')
+  })
+
+  it('switches still loading → undefined (caller falls back)', () => {
+    expect(switchBenefitOn(undefined, '2026-12-03')).toBeUndefined()
   })
 })
 
@@ -366,6 +498,10 @@ describe('benefitMonthOf', () => {
 })
 
 describe('copy', () => {
+  it('future-month note', () => {
+    expect(FUTURE_MONTH_BENEFIT_NOTE).toBe('未來月份的權益到時再設定')
+  })
+
   it('placeholder', () => {
     expect(formatSwitchBenefitPlaceholder('玩數位')).toBe('依切換紀錄：玩數位')
   })

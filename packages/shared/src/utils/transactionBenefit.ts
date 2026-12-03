@@ -6,8 +6,11 @@
  * 記帳表單的用法（比照 `resolveWalletDefault`，每次 render 重算）：
  * 1. `useReducer(benefitDraftReducer, initialBenefitDraft(editingTransaction))` 存使用者的手動選擇。
  * 2. 使用者選權益 → `dispatch({ type: 'pick', accountId, benefitId })`；換卡 → `dispatch({ type: 'account_changed', accountId })`。
- * 3. 依月底的卡要先 `useMonthBenefit(set.id, benefitMonthOf(occurred_at))` 拿當月權益。
- * 4. `resolveTransactionBenefit(...)` 得到欄位模式、顯示值、灰字、送出的 `benefit_id`、要不要改當月權益。
+ * 3. 依月底的卡要先 `useMonthBenefit(set.id, benefitMonthOf(occurred_at))` 拿當月權益；
+ *    依消費當天的卡用 `switchBenefitOn(useBenefitSwitches(set.id).data, occurred_at)` 算灰字的權益
+ *    （編輯且帳戶、日期都沒改時改用交易詳細 `benefit`）。
+ * 4. `resolveTransactionBenefit(...)`（帶 `month`）得到欄位模式、顯示值、灰字、送出的 `benefit_id`、
+ *    要不要改當月權益；`monthEditable: false`（未來月份）時停用下拉並顯示 `FUTURE_MONTH_BENEFIT_NOTE`。
  * 5. 存檔：body 帶 `payloadBenefitId`（`undefined` 就不送）；有 `monthChange` 時先用
  *    `formatMonthBenefitConfirm` 確認，存完交易再 `useSetMonthBenefit`，失敗提示 `MONTH_BENEFIT_SAVE_FAILED`。
  */
@@ -15,6 +18,7 @@ import { ApiError } from '../api/client.ts'
 import type {
   BenefitSet,
   BenefitSetCleared,
+  BenefitSwitch,
   Merchant,
   Transaction,
   TransactionBenefit,
@@ -143,10 +147,16 @@ export interface ResolveTransactionBenefitArgs {
   /** `month` 模式：`useMonthBenefit` 的 `benefit_id`（載入中 undefined） */
   monthBenefitId?: string | null
   /**
-   * `override` 模式灰字用的「依切換紀錄」權益；省略時用權益組的目前權益。
-   * 編輯過去日期的交易時可傳交易詳細 `benefit`（source ≠ manual）的 id。
+   * `override` 模式灰字用的「依切換紀錄」權益；省略（undefined）時用權益組的目前權益；
+   * null = 消費當天沒有切換紀錄（灰字 `SWITCH_BENEFIT_NONE_PLACEHOLDER`）。
+   * 新增或改了帳戶／日期 → `switchBenefitOn(switches, occurred_at)`；
+   * 編輯且帳戶、日期都沒改 → 交易詳細 `benefit`（source = switch）的 id。
    */
   switchBenefitId?: string | null
+  /** 交易日期所在月份（`YYYY-MM`，`benefitMonthOf`）；`month` 模式用來判斷未來月份。省略 → 不鎖。 */
+  month?: string
+  /** 測試用；預設現在（裝置本地時間） */
+  today?: Date
 }
 
 export interface TransactionBenefitState {
@@ -163,6 +173,11 @@ export interface TransactionBenefitState {
   payloadBenefitId: string | null | undefined
   /** `month` 模式且改了當月權益 → 存完交易後要 PUT 的內容；否則 null */
   monthChange: { setId: string; benefitId: string } | null
+  /**
+   * `month` 模式且交易在未來月份 → false：後端不能設定未來月份的當月權益（400），
+   * 下拉要停用並顯示 `FUTURE_MONTH_BENEFIT_NOTE`，`monthChange` 一律 null。其他情況 true。
+   */
+  monthEditable: boolean
 }
 
 export function resolveTransactionBenefit({
@@ -172,10 +187,20 @@ export function resolveTransactionBenefit({
   draft,
   monthBenefitId,
   switchBenefitId,
+  month: txMonth,
+  today,
 }: ResolveTransactionBenefitArgs): TransactionBenefitState {
   const field = benefitFieldFor(accountId, benefitSets)
   if (field.mode === 'none') {
-    return { mode: 'none', set: null, value: null, placeholder: null, payloadBenefitId: null, monthChange: null }
+    return {
+      mode: 'none',
+      set: null,
+      value: null,
+      placeholder: null,
+      payloadBenefitId: null,
+      monthChange: null,
+      monthEditable: true,
+    }
   }
   const { set } = field
   const inSet = (id: string | null | undefined): id is string => !!id && set.benefits.some((b) => b.id === id)
@@ -188,11 +213,15 @@ export function resolveTransactionBenefit({
 
   if (field.mode === 'month') {
     const month = inSet(monthBenefitId) ? monthBenefitId : null
-    const value = picked && inSet(picked.benefitId) ? picked.benefitId : month
+    // 未來月份：只顯示目前判定的權益，不接受選擇、不改當月權益
+    const monthEditable = !txMonth || !isFutureBenefitMonth(txMonth, today)
+    const value = monthEditable && picked && inSet(picked.benefitId) ? picked.benefitId : month
     // 當月權益還在載入（undefined）時不判定為變更，避免誤跳確認
     const monthChange =
-      value && monthBenefitId !== undefined && value !== month ? { setId: set.id, benefitId: value } : null
-    return { mode: 'month', set, value, placeholder: null, payloadBenefitId: undefined, monthChange }
+      monthEditable && value && monthBenefitId !== undefined && value !== month
+        ? { setId: set.id, benefitId: value }
+        : null
+    return { mode: 'month', set, value, placeholder: null, payloadBenefitId: undefined, monthChange, monthEditable }
   }
 
   let value: string | null
@@ -203,14 +232,46 @@ export function resolveTransactionBenefit({
 
   const fallbackId = switchBenefitId !== undefined ? switchBenefitId : set.current_benefit_id
   const fallbackName = set.benefits.find((b) => b.id === fallbackId)?.name
+  let placeholder: string | null = null
+  if (value == null) {
+    if (fallbackName) placeholder = formatSwitchBenefitPlaceholder(fallbackName)
+    else if (!fallbackId) placeholder = SWITCH_BENEFIT_NONE_PLACEHOLDER
+  }
   return {
     mode: 'override',
     set,
     value,
-    placeholder: value == null && fallbackName ? formatSwitchBenefitPlaceholder(fallbackName) : null,
+    placeholder,
     payloadBenefitId: value,
     monthChange: null,
+    monthEditable: true,
   }
+}
+
+/**
+ * 依消費當天的卡在 `date`（使用者輸入的消費日 `YYYY-MM-DD`）判定的權益：
+ * `effective_on <= date` 的最後一筆切換紀錄；沒有 → null；切換紀錄還在載入（undefined）→ undefined。
+ * 只比日曆日字串（前 10 碼），不經 `Date`，避免時區誤差；不依賴清單順序。
+ */
+export function switchBenefitOn(
+  switches: readonly Pick<BenefitSwitch, 'benefit_id' | 'effective_on'>[] | null | undefined,
+  date: string,
+): string | null | undefined {
+  if (!switches) return undefined
+  const day = date.slice(0, 10)
+  let best: Pick<BenefitSwitch, 'benefit_id' | 'effective_on'> | null = null
+  for (const sw of switches) {
+    const on = sw.effective_on.slice(0, 10)
+    if (on <= day && (!best || on > best.effective_on.slice(0, 10))) best = sw
+  }
+  return best ? best.benefit_id : null
+}
+
+/** `month`（`YYYY-MM`）晚於今天（裝置本地時間）所在的月份：後端不能設定這個月的當月權益。 */
+export function isFutureBenefitMonth(month: string, today: Date = new Date()): boolean {
+  const y = today.getFullYear()
+  const m = String(today.getMonth() + 1).padStart(2, '0')
+  return month > `${y}-${m}`
 }
 
 // === 商家表單 ===
@@ -251,6 +312,12 @@ export const TRANSACTION_BENEFIT_SOURCE_LABELS: Readonly<Record<TransactionBenef
   switch: '依切換紀錄',
   month: '當月權益',
 }
+
+/** `override` 模式：消費當天之前沒有任何切換紀錄（權益組還沒設定權益、或消費日早於第一筆紀錄）。 */
+export const SWITCH_BENEFIT_NONE_PLACEHOLDER = '尚未設定切換紀錄'
+
+/** `month` 模式、交易在未來月份：當月權益下拉停用時的說明。 */
+export const FUTURE_MONTH_BENEFIT_NOTE = '未來月份的權益到時再設定'
 
 /** 當月權益存檔第二步失敗（交易已存）。 */
 export const MONTH_BENEFIT_SAVE_FAILED = '交易已存，當月權益未更新'
