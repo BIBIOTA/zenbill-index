@@ -1,6 +1,27 @@
-import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { getApiClient } from '../api/client.ts'
-import type { Transaction, PaginatedResponse, ApiResponse, CreateTransactionInput } from '../types/index.ts'
+import type {
+  Transaction,
+  TransactionDetail,
+  PaginatedResponse,
+  ApiResponse,
+  CreateTransactionInput,
+} from '../types/index.ts'
+import { benefitSetKeys } from './useRewardPlans.ts'
+
+/** 交易寫入後要刷新的 query；hook 與測試共用同一份。 */
+export const transactionInvalidators = {
+  /**
+   * 新增／修改／刪除交易：交易（含詳細）、帳戶（`['accounts']` 前綴含回饋進度、總回饋率）、
+   * 當月權益的 `transaction_count`。有帶 `benefit_id`（含 null）時，權益組也一併刷新。
+   */
+  written: (qc: QueryClient, input: Partial<Pick<CreateTransactionInput, 'benefit_id'>> = {}) => {
+    qc.invalidateQueries({ queryKey: ['transactions'] })
+    qc.invalidateQueries({ queryKey: ['accounts'] })
+    qc.invalidateQueries({ queryKey: benefitSetKeys.monthBenefitAll })
+    if (input.benefit_id !== undefined) qc.invalidateQueries({ queryKey: benefitSetKeys.all })
+  },
+}
 
 export interface TransactionFilters {
   page?: number
@@ -34,7 +55,7 @@ export function useTransaction(id: string | undefined) {
   const api = getApiClient()
   return useQuery({
     queryKey: ['transactions', id],
-    queryFn: () => api.get<ApiResponse<Transaction>>(`/transactions/${id}`),
+    queryFn: () => api.get<ApiResponse<TransactionDetail>>(`/transactions/${id}`),
     enabled: !!id,
     select: (res) => res.data,
   })
@@ -46,9 +67,8 @@ export function useCreateTransaction() {
   return useMutation({
     mutationFn: (input: CreateTransactionInput) =>
       api.post<ApiResponse<Transaction>>('/transactions', input),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['transactions'] })
-      qc.invalidateQueries({ queryKey: ['accounts'] })
+    onSuccess: (_res, input) => {
+      transactionInvalidators.written(qc, input)
       qc.invalidateQueries({ queryKey: ['invoices'] })
     },
   })
@@ -60,10 +80,7 @@ export function useUpdateTransaction() {
   return useMutation({
     mutationFn: ({ id, ...input }: Partial<CreateTransactionInput> & { id: string }) =>
       api.put<ApiResponse<Transaction>>(`/transactions/${id}`, input),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['transactions'] })
-      qc.invalidateQueries({ queryKey: ['accounts'] })
-    },
+    onSuccess: (_res, input) => transactionInvalidators.written(qc, input),
   })
 }
 
@@ -73,8 +90,7 @@ export function useDeleteTransaction() {
   return useMutation({
     mutationFn: (id: string) => api.delete<ApiResponse<null>>(`/transactions/${id}`),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['transactions'] })
-      qc.invalidateQueries({ queryKey: ['accounts'] })
+      transactionInvalidators.written(qc)
       // Deleting a transaction that belongs to a shared expense deletes the
       // shared expense too.
       qc.invalidateQueries({ queryKey: ['shared-ledgers'] })

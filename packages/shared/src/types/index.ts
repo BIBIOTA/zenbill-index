@@ -1,3 +1,5 @@
+import type { TransactionBenefit } from './rewardPlan.ts'
+
 // === Auth ===
 export interface User {
   id: string
@@ -116,6 +118,11 @@ export interface Transaction {
   wallet_id: string | null
   /** 行動支付摘要（列表也會帶）；`wallet_id` 為 null 時是 null */
   wallet: WalletSummary | null
+  /**
+   * 指定權益：只有依消費當天的權益組會有值，覆蓋這一筆的判定（不動切換紀錄）。
+   * null = 依切換紀錄。欄位上線前的回應沒有這個欄位。
+   */
+  benefit_id?: string | null
   invoice_id: string | null
   note: string
   original_amount: number | null
@@ -146,6 +153,14 @@ export interface Transaction {
   linked_shared_expense?: LinkedSharedExpense
 }
 
+/**
+ * `GET /transactions/:id` 的回應：多了這筆算在哪個權益與來源（列表不帶）。
+ * 帳戶不在任何權益組、或判定不出來（尚無切換紀錄）時 `benefit` 為 null。
+ */
+export interface TransactionDetail extends Transaction {
+  benefit?: TransactionBenefit | null
+}
+
 export interface LinkedSharedExpense {
   id: string
   ledger_name: string
@@ -169,6 +184,11 @@ export interface CreateTransactionInput {
   exchange_rate?: number
   /** 消費國家覆寫；null 清除覆寫 */
   country_override?: string | null
+  /**
+   * 指定權益（只能是依消費當天權益組的權益，否則 400；依月底的卡改走 month-benefit 端點）。
+   * PUT：有給就取代、null 清除、沒給不動。後端不會自動帶入商家預設權益。
+   */
+  benefit_id?: string | null
 }
 
 // === Invoice ===
@@ -236,6 +256,11 @@ export interface Merchant {
   default_country?: string | null
   /** 商家預設行動支付；和 `default_account_id` 成組帶入（見 `resolveWalletDefault`） */
   default_wallet_id: string | null
+  /**
+   * 商家預設權益；只在預設帳戶屬於依消費當天的權益組時有值，和帳戶、行動支付成組帶入
+   * （見 `merchantDefaultsFor`）。欄位上線前的回應沒有這個欄位。
+   */
+  default_benefit_id?: string | null
   /** 所屬通路群組 */
   group_ids: string[]
   created_at: string
@@ -252,6 +277,11 @@ export interface CreateMerchantInput {
   default_country?: string | null
   /** 商家預設行動支付；null 清除 */
   default_wallet_id?: string | null
+  /**
+   * 商家預設權益；需有預設帳戶且屬於其依消費當天權益組，否則 400。null 清除。
+   * PUT 改了預設帳戶、沒給這欄且原值已不合法 → 後端自動清空。
+   */
+  default_benefit_id?: string | null
   /** 所屬通路群組；PUT 有給就整筆取代，沒給不動 */
   group_ids?: string[]
 }

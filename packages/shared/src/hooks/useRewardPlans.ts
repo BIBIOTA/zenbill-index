@@ -47,6 +47,12 @@ export const benefitSetKeys = {
   detail: (setId: string) => ['reward-benefit-sets', 'detail', setId] as const,
   switches: (setId: string) => ['reward-benefit-sets', 'switches', setId] as const,
   account: (accountId: string) => ['reward-benefit-sets', 'account', accountId] as const,
+  /**
+   * 當月權益（`GET /reward-benefit-sets/:id/month-benefit?month=`）。含 `transaction_count`，
+   * 所以交易寫入也要刷新（見 `transactionInvalidators`）。
+   */
+  monthBenefitAll: ['reward-benefit-sets', 'month-benefit'] as const,
+  monthBenefit: (setId: string, month: string) => ['reward-benefit-sets', 'month-benefit', setId, month] as const,
 }
 
 /** 通路群組（`/merchant-groups`）；回應帶 `plan_ids`，所以方案寫入也要刷新。 */
@@ -90,6 +96,23 @@ export const rewardInvalidators = {
     qc.invalidateQueries({ queryKey: benefitSetKeys.all })
     qc.invalidateQueries({ queryKey: rewardPlanKeys.all })
     qc.invalidateQueries({ queryKey: rewardProgressKeys.all })
+  },
+  /**
+   * 權益組 PUT（非 dry run）：除了 `benefitSets`，改判定方式或移出帳戶會清空交易的指定權益
+   * 與商家的預設權益 → 交易（含詳細）、商家也要刷新。
+   */
+  benefitSetUpdated: (qc: QueryClient) => {
+    rewardInvalidators.benefitSets(qc)
+    qc.invalidateQueries({ queryKey: ['transactions'] })
+    qc.invalidateQueries({ queryKey: ['merchants'] })
+  },
+  /**
+   * 當月權益變更（寫入切換紀錄）：目前權益、切換紀錄、當月權益、所有進度與總回饋率，
+   * 加上交易詳細的 `benefit`。
+   */
+  monthBenefit: (qc: QueryClient) => {
+    rewardInvalidators.benefitSwitches(qc)
+    qc.invalidateQueries({ queryKey: ['transactions'] })
   },
   /** 通路群組新增／改名／改成員／刪除，或商家改 `group_ids`：群組、商家的 `group_ids`、計入結果。 */
   merchantGroups: (qc: QueryClient) => {

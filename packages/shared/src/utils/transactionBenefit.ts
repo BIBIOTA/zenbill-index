@@ -1,0 +1,284 @@
+/**
+ * 指定權益、當月權益、商家預設權益的表單規則與文案（App、Web 共用）。
+ * 詞彙見 `CONTEXT.md`「指定權益」「當月權益」「商家預設權益」；規則見
+ * `.scratch/card-transaction-benefit/spec.md`「@zenbill/shared」。
+ *
+ * 記帳表單的用法（比照 `resolveWalletDefault`，每次 render 重算）：
+ * 1. `useReducer(benefitDraftReducer, initialBenefitDraft(editingTransaction))` 存使用者的手動選擇。
+ * 2. 使用者選權益 → `dispatch({ type: 'pick', accountId, benefitId })`；換卡 → `dispatch({ type: 'account_changed', accountId })`。
+ * 3. 依月底的卡要先 `useMonthBenefit(set.id, benefitMonthOf(occurred_at))` 拿當月權益。
+ * 4. `resolveTransactionBenefit(...)` 得到欄位模式、顯示值、灰字、送出的 `benefit_id`、要不要改當月權益。
+ * 5. 存檔：body 帶 `payloadBenefitId`（`undefined` 就不送）；有 `monthChange` 時先用
+ *    `formatMonthBenefitConfirm` 確認，存完交易再 `useSetMonthBenefit`，失敗提示 `MONTH_BENEFIT_SAVE_FAILED`。
+ */
+import { ApiError } from '../api/client.ts'
+import type {
+  BenefitSet,
+  BenefitSetCleared,
+  Merchant,
+  Transaction,
+  TransactionBenefit,
+  TransactionBenefitSource,
+} from '../types/index.ts'
+
+// === 欄位模式 ===
+
+/**
+ * `none`：帳戶不在任何權益組，不顯示欄位。
+ * `override`：依消費當天的卡，選填「權益」（指定權益）。
+ * `month`：依月底的卡，「當月權益」欄位，改它會改整個月。
+ */
+export type BenefitFieldMode = 'none' | 'override' | 'month'
+
+export type BenefitField =
+  | { mode: 'none'; set: null }
+  | { mode: 'override' | 'month'; set: BenefitSet }
+
+/** 帳戶所屬權益組決定權益欄位的模式。 */
+export function benefitFieldFor(
+  accountId: string | null | undefined,
+  benefitSets: readonly BenefitSet[] | null | undefined,
+): BenefitField {
+  const set = accountId ? benefitSets?.find((s) => s.account_ids.includes(accountId)) : undefined
+  if (!set) return { mode: 'none', set: null }
+  return { mode: set.resolution === 'month_end' ? 'month' : 'override', set }
+}
+
+/** 權益能不能指定給這個帳戶的交易／當商家預設權益：帳戶在依消費當天的組裡，且權益屬於該組。 */
+export function isBenefitAllowedFor(
+  accountId: string | null | undefined,
+  benefitId: string | null | undefined,
+  benefitSets: readonly BenefitSet[] | null | undefined,
+): boolean {
+  if (!benefitId) return false
+  const field = benefitFieldFor(accountId, benefitSets)
+  return field.mode === 'override' && field.set.benefits.some((b) => b.id === benefitId)
+}
+
+// === 商家帶入 ===
+
+export type BenefitDefaultMerchant = Pick<Merchant, 'default_account_id' | 'default_wallet_id'> &
+  Partial<Pick<Merchant, 'default_benefit_id'>>
+
+export interface MerchantDefaults {
+  account_id: string | null
+  wallet_id: string | null
+  /** 只有對預設帳戶仍合法時才有值 */
+  benefit_id: string | null
+}
+
+/**
+ * 商家的帳戶、行動支付、預設權益（三者一組）。預設權益已不合法（帳戶換了組、權益被刪）時不帶。
+ * 選商家時用來填表單；表單仍以 `resolveWalletDefault`／`resolveTransactionBenefit` 為準。
+ */
+export function merchantDefaultsFor(
+  merchant: BenefitDefaultMerchant,
+  benefitSets: readonly BenefitSet[] | null | undefined,
+): MerchantDefaults {
+  const accountId = merchant.default_account_id ?? null
+  const benefitId = merchant.default_benefit_id ?? null
+  return {
+    account_id: accountId,
+    wallet_id: merchant.default_wallet_id ?? null,
+    benefit_id: isBenefitAllowedFor(accountId, benefitId, benefitSets) ? benefitId : null,
+  }
+}
+
+// === 記帳表單：使用者的手動選擇 ===
+
+/**
+ * 使用者手動選的權益，記下當時的帳戶；null = 沒動過（照商家預設／當月權益）。
+ * `benefitId: null` = 刻意選「不指定」。
+ */
+export type BenefitDraft = { accountId: string; benefitId: string | null } | null
+
+export type BenefitDraftAction =
+  | { type: 'pick'; accountId: string; benefitId: string | null }
+  /** 換卡：選擇只對原本那張卡有效 → 清空 */
+  | { type: 'account_changed'; accountId: string | null | undefined }
+  | { type: 'reset' }
+
+export function benefitDraftReducer(draft: BenefitDraft, action: BenefitDraftAction): BenefitDraft {
+  switch (action.type) {
+    case 'pick':
+      return { accountId: action.accountId, benefitId: action.benefitId }
+    case 'account_changed':
+      return draft && draft.accountId === action.accountId ? draft : null
+    case 'reset':
+      return null
+  }
+}
+
+/** 新增 → null；編輯 → 以交易原本的指定權益（含 null）當作手動選擇，不再帶入商家預設。 */
+export function initialBenefitDraft(
+  tx: (Pick<Transaction, 'account_id'> & Partial<Pick<Transaction, 'benefit_id'>>) | null | undefined,
+): BenefitDraft {
+  if (!tx) return null
+  return { accountId: tx.account_id, benefitId: tx.benefit_id ?? null }
+}
+
+// === 記帳表單：欄位狀態 ===
+
+export interface ResolveTransactionBenefitArgs {
+  accountId: string | null | undefined
+  merchant: BenefitDefaultMerchant | null | undefined
+  benefitSets: readonly BenefitSet[] | null | undefined
+  draft: BenefitDraft
+  /** `month` 模式：`useMonthBenefit` 的 `benefit_id`（載入中 undefined） */
+  monthBenefitId?: string | null
+  /**
+   * `override` 模式灰字用的「依切換紀錄」權益；省略時用權益組的目前權益。
+   * 編輯過去日期的交易時可傳交易詳細 `benefit`（source ≠ manual）的 id。
+   */
+  switchBenefitId?: string | null
+}
+
+export interface TransactionBenefitState {
+  mode: BenefitFieldMode
+  set: BenefitSet | null
+  /** 下拉目前的值 */
+  value: string | null
+  /** `override` 且沒選時的灰字「依切換紀錄：X」；其他情況 null */
+  placeholder: string | null
+  /**
+   * 交易 body 的 `benefit_id`：`override` → 選的值或 null；`none` → null（換到沒有組的卡時清掉）；
+   * `month` → undefined（不送，依月底的卡只能走 month-benefit 端點）。
+   */
+  payloadBenefitId: string | null | undefined
+  /** `month` 模式且改了當月權益 → 存完交易後要 PUT 的內容；否則 null */
+  monthChange: { setId: string; benefitId: string } | null
+}
+
+export function resolveTransactionBenefit({
+  accountId,
+  merchant,
+  benefitSets,
+  draft,
+  monthBenefitId,
+  switchBenefitId,
+}: ResolveTransactionBenefitArgs): TransactionBenefitState {
+  const field = benefitFieldFor(accountId, benefitSets)
+  if (field.mode === 'none') {
+    return { mode: 'none', set: null, value: null, placeholder: null, payloadBenefitId: null, monthChange: null }
+  }
+  const { set } = field
+  const inSet = (id: string | null | undefined): id is string => !!id && set.benefits.some((b) => b.id === id)
+  const picked = draft && draft.accountId === accountId ? draft : null
+
+  if (field.mode === 'month') {
+    const month = inSet(monthBenefitId) ? monthBenefitId : null
+    const value = picked && inSet(picked.benefitId) ? picked.benefitId : month
+    // 當月權益還在載入（undefined）時不判定為變更，避免誤跳確認
+    const monthChange =
+      value && monthBenefitId !== undefined && value !== month ? { setId: set.id, benefitId: value } : null
+    return { mode: 'month', set, value, placeholder: null, payloadBenefitId: undefined, monthChange }
+  }
+
+  let value: string | null
+  if (picked) value = inSet(picked.benefitId) ? picked.benefitId : null
+  else if (merchant?.default_account_id === accountId && inSet(merchant?.default_benefit_id)) {
+    value = merchant.default_benefit_id ?? null
+  } else value = null
+
+  const fallbackId = switchBenefitId !== undefined ? switchBenefitId : set.current_benefit_id
+  const fallbackName = set.benefits.find((b) => b.id === fallbackId)?.name
+  return {
+    mode: 'override',
+    set,
+    value,
+    placeholder: value == null && fallbackName ? formatSwitchBenefitPlaceholder(fallbackName) : null,
+    payloadBenefitId: value,
+    monthChange: null,
+  }
+}
+
+// === 商家表單 ===
+
+export interface MerchantDefaultBenefitState {
+  /** 只有預設帳戶屬於依消費當天的權益組時顯示「預設權益」 */
+  showField: boolean
+  /** 選項來源（showField 時有值） */
+  set: BenefitSet | null
+  /** 修正後的預設權益：不合法就清空（送出時用這個值） */
+  value: string | null
+}
+
+/** 商家表單換預設帳戶時：預設權益不合法就清空；依月底的卡或沒有權益組時不提供欄位。 */
+export function resolveMerchantDefaultBenefit(
+  defaultAccountId: string | null | undefined,
+  defaultBenefitId: string | null | undefined,
+  benefitSets: readonly BenefitSet[] | null | undefined,
+): MerchantDefaultBenefitState {
+  const field = benefitFieldFor(defaultAccountId, benefitSets)
+  if (field.mode !== 'override') return { showField: false, set: null, value: null }
+  return {
+    showField: true,
+    set: field.set,
+    value: isBenefitAllowedFor(defaultAccountId, defaultBenefitId, benefitSets) ? defaultBenefitId! : null,
+  }
+}
+
+/** 當月權益的月份（`YYYY-MM`），取自 `occurred_at` 前 7 碼（同 `recentTransactions` 的日期慣例）。 */
+export function benefitMonthOf(occurredAt: string): string {
+  return occurredAt.slice(0, 7)
+}
+
+// === 文案 ===
+
+export const TRANSACTION_BENEFIT_SOURCE_LABELS: Readonly<Record<TransactionBenefitSource, string>> = {
+  manual: '手動指定',
+  switch: '依切換紀錄',
+  month: '當月權益',
+}
+
+/** 當月權益存檔第二步失敗（交易已存）。 */
+export const MONTH_BENEFIT_SAVE_FAILED = '交易已存，當月權益未更新'
+
+/** 「依切換紀錄：玩數位」。 */
+export function formatSwitchBenefitPlaceholder(benefitName: string): string {
+  return `依切換紀錄：${benefitName}`
+}
+
+/** 交易詳細：「樂饗購（手動指定）」「玩數位（依切換紀錄）」「任意選（當月權益）」；沒有權益 → null。 */
+export function formatTransactionBenefit(benefit: TransactionBenefit | null | undefined): string | null {
+  if (!benefit) return null
+  return `${benefit.name}（${TRANSACTION_BENEFIT_SOURCE_LABELS[benefit.source] ?? benefit.source}）`
+}
+
+export interface MonthBenefitConfirmArgs {
+  /** `YYYY-MM` */
+  month: string
+  /** 權益組（卡）名稱 */
+  cardName: string
+  benefitName: string
+  /** `MonthBenefit.transaction_count` */
+  transactionCount: number
+}
+
+/** 「這會把 12 月整月的 Unicard 權益改成 UP 選，影響本月 14 筆交易」。 */
+export function formatMonthBenefitConfirm({ month, cardName, benefitName, transactionCount }: MonthBenefitConfirmArgs): string {
+  const m = Number(month.slice(5, 7))
+  return `這會把 ${m} 月整月的 ${cardName} 權益改成 ${benefitName}，影響本月 ${transactionCount} 筆交易`
+}
+
+/** 權益組存檔前：「將清除 5 筆交易的指定權益、2 個商家的預設權益」；都是 0 → null（不提示）。 */
+export function formatBenefitClearPreview(cleared: BenefitSetCleared | null | undefined): string | null {
+  if (!cleared) return null
+  const parts: string[] = []
+  if (cleared.transactions > 0) parts.push(`${cleared.transactions} 筆交易的指定權益`)
+  if (cleared.merchants > 0) parts.push(`${cleared.merchants} 個商家的預設權益`)
+  return parts.length ? `將清除 ${parts.join('、')}` : null
+}
+
+/** 刪除權益被擋：「有 3 筆交易指定了這個權益」。 */
+export function formatBenefitInUseByTransactions(count: number): string {
+  return `有 ${count} 筆交易指定了這個權益`
+}
+
+/** 409 錯誤裡的 `transaction_count`（刪除有交易指定的權益）；其他錯誤或沒帶 → 0。 */
+export function getConflictTransactionCount(err: unknown): number {
+  if (!(err instanceof ApiError) || err.code !== 409) return 0
+  const pick = (src: unknown) => (src as { transaction_count?: unknown } | null | undefined)?.transaction_count
+  const n = pick(err.data) ?? pick(err.body)
+  return typeof n === 'number' && n > 0 ? n : 0
+}
