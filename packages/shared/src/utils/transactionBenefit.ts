@@ -255,10 +255,10 @@ export interface MonthBenefitConfirmArgs {
   transactionCount: number
 }
 
-/** 「這會把 12 月整月的 Unicard 權益改成 UP 選，影響本月 14 筆交易」。 */
+/** 「這會把 12 月整月的 Unicard 權益改成 UP 選，影響當月 14 筆交易」。 */
 export function formatMonthBenefitConfirm({ month, cardName, benefitName, transactionCount }: MonthBenefitConfirmArgs): string {
   const m = Number(month.slice(5, 7))
-  return `這會把 ${m} 月整月的 ${cardName} 權益改成 ${benefitName}，影響本月 ${transactionCount} 筆交易`
+  return `這會把 ${m} 月整月的 ${cardName} 權益改成 ${benefitName}，影響當月 ${transactionCount} 筆交易`
 }
 
 /** 權益組存檔前：「將清除 5 筆交易的指定權益、2 個商家的預設權益」；都是 0 → null（不提示）。 */
