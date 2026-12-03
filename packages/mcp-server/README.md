@@ -129,17 +129,19 @@ pnpm --filter @zenbill/mcp-server build
 | 工具 | 參數 | 用途 |
 |---|---|---|
 | `list_accounts` | `include_archived?` | 帳戶 id、類型、幣別、餘額、結帳日 |
-| `list_merchants` | `query?`、`limit?` | 搜尋商家，附預設分類／帳戶／國家 |
+| `list_merchants` | `query?`、`limit?` | 搜尋商家，附預設分類／帳戶／國家／行動支付／預設權益（有 `reward:read` 時顯示權益名稱） |
 | `list_wallets` | — | 列出行動支付（id、名稱），供 `wallet_id` 使用；agent 不能新增或刪除 |
-| `create_merchant` | `name`、`default_category_id?`、`default_account_id?`、`default_country?` | 新建商家（同名回 400） |
+| `create_merchant` | `name`、`default_category_id?`、`default_account_id?`、`default_country?` | 新建商家（同名回 400）；不能設預設權益（到 App 設） |
 | `list_categories` | `include_income?` | 支出分類樹 |
-| `find_similar_transactions` | `account_id`、`date`、`amount` | 查重複：同帳戶、同日、`amount` 或 `original_amount` 相同 |
+| `find_similar_transactions` | `account_id`、`date`、`amount` | 查重複：同帳戶、同日、`amount` 或 `original_amount` 相同；有指定權益的交易附「權益：X（手動指定）」 |
 | `create_expense` | `account_id`、`date`、`amount`、`category_id?`、`merchant_id?`、`wallet_id?`、`note?`、`original_amount?`、`original_currency?`、`exchange_rate?`、`country_override?`、`reward_plan_ids?` | 新增 EXPENSE；逐一標記方案計入，回報標記結果、新餘額、寫入後各方案進度 |
-| `update_agent_expense` | `transaction_id` + 任一欄位（`date`、`amount`…；`wallet_id: null`、`country_override: null` 清除） | 改 agent 建的支出 |
+| `update_agent_expense` | `transaction_id` + 任一欄位（`date`、`amount`…；`wallet_id: null`、`country_override: null` 清除） | 改 agent 建的支出；結果附指定權益（若有） |
 | `delete_agent_expense` | `transaction_id` | 刪 agent 建的支出（餘額還原） |
 | `list_reward_progress` | `account_id?`、`offset?`（需 `account_id`） | 方案進度總覽：已刷、上限、剩餘可刷、預估回饋 |
-| `get_reward_plan_progress` | `plan_id`、`offset?`、`transactions?`（`none`/`included`/`all`）、`limit?` | 單一方案某期進度，可列計入／不計入明細 |
+| `get_reward_plan_progress` | `plan_id`、`offset?`、`transactions?`（`none`/`included`/`all`）、`limit?` | 單一方案某期進度，可列計入／不計入明細（明細附指定權益） |
 | `get_reward_summary` | `account_id`、`from?` + `to?`（成對）或 `period?`（`current`/`previous`）、`scope?`（`all`/`overseas`） | 總回饋率：同一張卡（共用方案的帳戶）在區間內的預估總回饋、消費、毛回饋率、扣國外交易服務費後的淨回饋率，與各方案貢獻（封頂標 `[CAPPED]`）；唯讀 |
+
+**交易的權益**：交易輸出的「權益：樂饗購（手動指定）」只來自交易的**指定權益**（`benefit_id`，依消費當天的權益組才有）。來源文案與 `@zenbill/shared` 的 `TRANSACTION_BENEFIT_SOURCE_LABELS` 一致：`manual` 手動指定、`switch` 依切換紀錄、`month` 當月權益；後兩者只在 `GET /transactions/:id` 的 `benefit` 裡出現，而該路由不開放 agent token，所以依切換紀錄／當月權益判定出來的權益不會顯示（要查目前權益用 `list_benefit_sets`）。權益名稱靠 `list_benefit_sets` 換算，沒有 `reward:read` 時顯示 UUID。寫入工具（`create_expense`、`update_agent_expense`、`create_merchant`）**沒有**權益參數，`create_expense` 也不會帶入商家預設權益。
 
 回饋方案設定、權益與通路群組（`reward:read`；寫入需 `reward:write`）：
 

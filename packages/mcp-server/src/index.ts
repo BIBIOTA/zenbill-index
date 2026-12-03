@@ -55,6 +55,7 @@ import {
   mergePlanUpdate,
   type Names,
 } from './rewardFormat.js'
+import { benefitNames, formatMerchant, formatTransaction, needsBenefitNames } from './transactionFormat.js'
 import { formatSharedExpenseLine } from './sharedExpenseFormat.js'
 
 const DEFAULT_API_URL = 'http://localhost:8080/api/v1'
@@ -130,19 +131,6 @@ function occurredAt(date: string): string {
   return `${date}T00:00:00Z`
 }
 
-function formatTransaction(t: Transaction, currency?: string): string {
-  const cur = currency ?? t.account?.currency
-  const amount = cur ? `${t.amount} ${cur}` : `${t.amount}`
-  const original =
-    t.original_amount != null && t.original_currency ? ` (orig ${t.original_amount} ${t.original_currency})` : ''
-  const merchant = t.merchant?.name ? `  ${t.merchant.name}` : t.merchant_id ? `  merchant ${t.merchant_id}` : ''
-  const wallet = t.wallet?.name ? `  via ${t.wallet.name}` : t.wallet_id ? `  via wallet ${t.wallet_id}` : ''
-  const note = t.note ? `  "${t.note}"` : ''
-  const country = t.spending_country ? `  [${t.spending_country}]` : ''
-  const actor = t.created_by_actor === 'agent' ? '  [by agent]' : '  [by person — read-only]'
-  return `${t.id}  ${dayOf(t.occurred_at)}  ${t.type} ${amount}${original}${merchant}${wallet}${note}${country}${actor}`
-}
-
 function formatProgress(p: RewardProgress): string {
   const plan = p.plan
   const cur = plan.currency
@@ -165,10 +153,10 @@ function formatProgress(p: RewardProgress): string {
   )
 }
 
-function formatProgressTransaction(row: RewardProgressTransaction, planCurrency: string): string {
+function formatProgressTransaction(row: RewardProgressTransaction, planCurrency: string, benefits: Names): string {
   const mark = row.mark_included === true ? '  [marked in]' : row.mark_included === false ? '  [marked out]' : ''
   const converted = row.converted ? `  ≈${row.converted_amount} ${planCurrency}` : ''
-  return `  ${formatTransaction(row.transaction)}${converted}${mark}`
+  return `  ${formatTransaction(row.transaction, undefined, benefits)}${converted}${mark}`
 }
 
 /** A rate as a percentage with two decimals, or "n/a" when there was no spend. */
@@ -217,6 +205,15 @@ async function optional<T>(load: () => Promise<T>): Promise<T | undefined> {
   } catch {
     return undefined
   }
+}
+
+/**
+ * 權益 names for transactions that carry a 指定權益 — fetched only when one
+ * does, and best-effort: without reward:read the id is shown instead.
+ */
+async function benefitNamesFor(client: ZenBillClient, rows: Transaction[]): Promise<Names> {
+  if (!needsBenefitNames(rows)) return new Map()
+  return benefitNames(await optional(() => client.listBenefitSets()))
 }
 
 /**
@@ -485,18 +482,20 @@ async function main() {
   server.tool(
     'list_merchants',
     '列出／搜尋商家。List or search the user\'s merchants (case-insensitive name match), with their default ' +
-      'category, account, country and 行動支付 (wallet). Reuse an existing merchant before creating one.',
+      'category, account, country, 行動支付 (wallet) and 預設權益 (default benefit, shown by name with reward:read). ' +
+      'The 預設權益 is applied by the app only — create_expense never fills it in. Reuse an existing merchant before creating one.',
     {
       query: z.string().optional().describe('Substring of the merchant name to match'),
       limit: z.number().int().positive().max(500).optional().describe('Max rows (default 50)'),
     },
     async ({ query, limit }) =>
       reply(async () => {
-        const [merchants, categories, accounts, wallets] = await Promise.all([
+        const [merchants, categories, accounts, wallets, sets] = await Promise.all([
           client.listMerchants(),
           optional(() => client.listCategories()),
           optional(() => client.listAccounts()),
           optional(() => client.listWallets()),
+          optional(() => client.listBenefitSets()),
         ])
         const needle = query?.trim().toLowerCase()
         const matched = needle ? merchants.filter((m) => m.name.toLowerCase().includes(needle)) : merchants
@@ -509,19 +508,15 @@ async function main() {
             walk(c.children ?? [])
           })
         walk(categories ?? [])
-        const accountName = new Map((accounts ?? []).map((a) => [a.id, a.name]))
-        const walletName = new Map((wallets ?? []).map((w) => [w.id, w.name]))
+        const names = {
+          categories: categoryName,
+          accounts: new Map((accounts ?? []).map((a) => [a.id, a.name])),
+          wallets: new Map((wallets ?? []).map((w) => [w.id, w.name])),
+          benefits: benefitNames(sets),
+        }
 
         const max = limit ?? 50
-        const lines = matched.slice(0, max).map((m) => {
-          const parts = [
-            m.default_category_id ? `category ${categoryName.get(m.default_category_id) ?? ''} ${m.default_category_id}` : '',
-            m.default_account_id ? `account ${accountName.get(m.default_account_id) ?? ''} ${m.default_account_id}` : '',
-            m.default_country ? `country ${m.default_country}` : '',
-            m.default_wallet_id ? `wallet ${walletName.get(m.default_wallet_id) ?? ''} ${m.default_wallet_id}` : '',
-          ].filter(Boolean)
-          return `${m.id}  ${m.name}${parts.length ? `  (default ${parts.join('; ').replace(/  +/g, ' ')})` : ''}`
-        })
+        const lines = matched.slice(0, max).map((m) => formatMerchant(m, names))
         if (matched.length > max) lines.push(`… ${matched.length - max} more; narrow with query.`)
         return lines.join('\n')
       }),
@@ -559,7 +554,8 @@ async function main() {
     async (args) =>
       reply(async () => {
         const m = await client.createMerchant(args)
-        return `Created merchant ${m.id}: ${m.name}${m.default_country ? ` (${m.default_country})` : ''}`
+        const benefits = m.default_benefit_id ? benefitNames(await optional(() => client.listBenefitSets())) : new Map()
+        return `Created merchant ${formatMerchant(m, { benefits })}`
       }),
   )
 
@@ -592,7 +588,8 @@ async function main() {
       reply(async () => {
         const txs = await client.findSimilarTransactions(account_id, date, amount)
         if (txs.length === 0) return 'No similar transactions — not a duplicate.'
-        return `${txs.length} possible duplicate(s):\n` + txs.map((t) => formatTransaction(t)).join('\n')
+        const benefits = await benefitNamesFor(client, txs)
+        return `${txs.length} possible duplicate(s):\n` + txs.map((t) => formatTransaction(t, undefined, benefits)).join('\n')
       }),
   )
 
@@ -719,9 +716,12 @@ async function main() {
         const body = { ...fields, ...(date ? { occurred_at: occurredAt(date) } : {}) }
         if (Object.keys(body).length === 0) return 'Nothing to change: pass at least one field.'
         const tx = await client.updatePersonalExpense(transaction_id, body)
-        const account = await optional(() => client.getAccount(tx.account_id))
+        const [account, benefits] = await Promise.all([
+          optional(() => client.getAccount(tx.account_id)),
+          benefitNamesFor(client, [tx]),
+        ])
         return (
-          `Updated ${formatTransaction(tx, account?.currency)}` +
+          `Updated ${formatTransaction(tx, account?.currency, benefits)}` +
           (account ? `\nAccount ${account.name}: balance now ${account.balance} ${account.currency}` : '')
         )
       }),
@@ -793,10 +793,15 @@ async function main() {
           `  ${d.included_transactions.length} counted, ${d.excluded_transactions.length} not counted`,
         ]
         const max = limit ?? 20
+        const shown = [
+          ...(transactions === 'included' || transactions === 'all' ? d.included_transactions.slice(0, max) : []),
+          ...(transactions === 'all' ? d.excluded_transactions.slice(0, max) : []),
+        ]
+        const benefits = await benefitNamesFor(client, shown.map((r) => r.transaction))
         const list = (title: string, rows: RewardProgressTransaction[]) => {
           if (rows.length === 0) return
           lines.push(`${title}:`)
-          rows.slice(0, max).forEach((r) => lines.push(formatProgressTransaction(r, d.plan.currency)))
+          rows.slice(0, max).forEach((r) => lines.push(formatProgressTransaction(r, d.plan.currency, benefits)))
           if (rows.length > max) lines.push(`  … ${rows.length - max} more`)
         }
         if (transactions === 'included' || transactions === 'all') list('Counted', d.included_transactions)
