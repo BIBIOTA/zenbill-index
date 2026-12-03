@@ -97,6 +97,8 @@ export interface Merchant {
   default_account_id: string | null
   default_country: string | null
   default_wallet_id?: string | null
+  /** 商家預設權益: a 權益 of the default account's 依消費當天 權益組; absent on older servers. */
+  default_benefit_id?: string | null
 }
 
 /** 行動支付: the payment instrument a transaction went through (Apple Pay, 全支付・PayPay …). */
@@ -115,6 +117,16 @@ export interface Category {
   icon: string
   parent_id: string | null
   children?: Category[]
+}
+
+export type TransactionBenefitSource = 'manual' | 'switch' | 'month'
+
+/** The 權益 a transaction resolved to; only GET /transactions/:id carries it. */
+export interface TransactionBenefit {
+  id: string
+  name: string
+  benefit_set_id: string
+  source: TransactionBenefitSource
 }
 
 export interface Transaction {
@@ -137,6 +149,10 @@ export interface Transaction {
   merchant?: { name: string } | null
   wallet_id?: string | null
   wallet?: { id: string; name: string } | null
+  /** 指定權益 (set by hand, 依消費當天 權益組 only); absent on older servers. */
+  benefit_id?: string | null
+  /** Resolved 權益 with its source — GET /transactions/:id only, not lists or writes. */
+  benefit?: TransactionBenefit | null
 }
 
 /** Body of POST /transactions as this server sends it: EXPENSE only. */
