@@ -318,10 +318,10 @@ describe('copy', () => {
   it('month benefit confirm', () => {
     expect(
       formatMonthBenefitConfirm({ month: '2026-12', cardName: 'Unicard', benefitName: 'UP 選', transactionCount: 14 }),
-    ).toBe('這會把 12 月整月的 Unicard 權益改成 UP 選，影響本月 14 筆交易')
+    ).toBe('這會把 12 月整月的 Unicard 權益改成 UP 選，影響當月 14 筆交易')
     expect(
       formatMonthBenefitConfirm({ month: '2026-01', cardName: 'Unicard', benefitName: '簡單選', transactionCount: 0 }),
-    ).toBe('這會把 1 月整月的 Unicard 權益改成 簡單選，影響本月 0 筆交易')
+    ).toBe('這會把 1 月整月的 Unicard 權益改成 簡單選，影響當月 0 筆交易')
   })
 
   it('second-call failure message', () => {
