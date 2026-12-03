@@ -392,3 +392,66 @@ export interface MerchantGroupInput {
   name: string
   merchant_ids: string[]
 }
+
+// === 指定權益、當月權益、商家預設權益 ===
+
+/**
+ * 交易算在哪個權益的來源：`manual` 指定權益（依消費當天的卡）、`switch` 依切換紀錄、
+ * `month` 當月權益（依月底的卡）。
+ */
+export type TransactionBenefitSource = 'manual' | 'switch' | 'month'
+
+/** `GET /transactions/:id` 回應的 `benefit`。 */
+export interface TransactionBenefit {
+  id: string
+  name: string
+  benefit_set_id: string
+  source: TransactionBenefitSource
+}
+
+/** `GET`／`PUT /reward-benefit-sets/:id/month-benefit` 的回應。 */
+export interface MonthBenefit {
+  /** `YYYY-MM` */
+  month: string
+  /** 該月（月底）判定的權益；尚無切換紀錄時 null */
+  benefit_id: string | null
+  /** 該月、帳戶在組內的支出筆數（存檔前確認文案用） */
+  transaction_count: number
+}
+
+/**
+ * `PUT /reward-benefit-sets/:id/month-benefit` 的 body。組必須是 `month_end`（否則 400）；
+ * 不可晚於本月（400）。
+ */
+export interface MonthBenefitInput {
+  /** `YYYY-MM` */
+  month: string
+  benefit_id: string
+}
+
+/**
+ * 權益組 PUT 清除的筆數：判定方式從 `transaction_date` 改成 `month_end`（組內全部）、
+ * 或移出帳戶（該帳戶）時，清空交易的指定權益與商家的預設權益。
+ *
+ * 待 02 定稿：spec 允許「`?dry_run=true` 預覽」或「回應帶 `cleared`」擇一；shared 目前兩者都支援
+ * （`useUpdateBenefitSet({ dryRun: true })` 送 `?dry_run=true`，回應的 `cleared` 為選填）。
+ */
+export interface BenefitSetCleared {
+  transactions: number
+  merchants: number
+}
+
+/** `PUT /reward-benefit-sets/:id` 的回應；`cleared` 在後端支援前可能不存在。 */
+export interface BenefitSetUpdateResult extends BenefitSet {
+  cleared?: BenefitSetCleared
+}
+
+/**
+ * 刪除權益（權益組 PUT 少了既有權益）被擋的 409 body：被方案使用 → `plan_ids`；
+ * 有交易指定了它 → `transaction_count`（兩者合併回傳）。
+ * 用 `getConflictPlanIds`／`getConflictTransactionCount` 取。
+ */
+export interface BenefitDeleteConflict {
+  plan_ids?: string[]
+  transaction_count?: number
+}
