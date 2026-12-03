@@ -8,6 +8,7 @@ import {
   formatBenefitClearPreview,
   formatBenefitInUseByTransactions,
   formatMonthBenefitConfirm,
+  monthBenefitSpillsOver,
   formatSwitchBenefitPlaceholder,
   formatTransactionBenefit,
   getConflictTransactionCount,
@@ -376,6 +377,23 @@ describe('copy', () => {
     expect(formatTransactionBenefit({ ...b, name: '任意選', source: 'month' })).toBe('任意選（當月權益）')
     expect(formatTransactionBenefit(null)).toBeNull()
     expect(formatTransactionBenefit(undefined)).toBeNull()
+  })
+
+  it('month benefit confirm spills over to later months', () => {
+    expect(
+      formatMonthBenefitConfirm({ month: '2026-10', cardName: 'Unicard', benefitName: '簡單選', transactionCount: 3, spillsOver: true }),
+    ).toBe('這會把 10 月整月的 Unicard 權益改成 簡單選，影響當月 3 筆交易。之前沒有切換紀錄，11 月起到下一筆切換紀錄前也會套用 簡單選')
+    expect(
+      formatMonthBenefitConfirm({ month: '2025-12', cardName: 'Unicard', benefitName: '簡單選', transactionCount: 0, spillsOver: true }),
+    ).toContain('1 月起')
+  })
+
+  it('monthBenefitSpillsOver only for past months without a benefit', () => {
+    const today = new Date(2026, 11, 3)
+    expect(monthBenefitSpillsOver('2026-10', null, today)).toBe(true)
+    expect(monthBenefitSpillsOver('2026-10', 'b1', today)).toBe(false)
+    expect(monthBenefitSpillsOver('2026-12', null, today)).toBe(false)
+    expect(monthBenefitSpillsOver('2027-01', null, today)).toBe(false)
   })
 
   it('month benefit confirm', () => {

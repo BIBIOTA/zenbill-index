@@ -274,12 +274,31 @@ export interface MonthBenefitConfirmArgs {
   benefitName: string
   /** `MonthBenefit.transaction_count` */
   transactionCount: number
+  /** `monthBenefitSpillsOver` 的結果：之後的月份也會一起變 */
+  spillsOver?: boolean
 }
 
-/** 「這會把 12 月整月的 Unicard 權益改成 UP 選，影響當月 14 筆交易」。 */
-export function formatMonthBenefitConfirm({ month, cardName, benefitName, transactionCount }: MonthBenefitConfirmArgs): string {
+/**
+ * 改過去月份、而該月原本判定不出權益時，切換紀錄記不了「沒有權益」，
+ * 補不回換回紀錄，之後的月份到下一筆既有紀錄前都會一起變（spec Known Limitations）。
+ */
+export function monthBenefitSpillsOver(month: string, currentBenefitId: string | null | undefined, today: Date = new Date()): boolean {
+  if (currentBenefitId) return false
+  const y = today.getFullYear()
+  const m = String(today.getMonth() + 1).padStart(2, '0')
+  return month < `${y}-${m}`
+}
+
+/**
+ * 「這會把 12 月整月的 Unicard 權益改成 UP 選，影響當月 14 筆交易」；
+ * spillsOver 時再加「之前沒有切換紀錄，11 月起到下一筆切換紀錄前也會套用 UP 選」。
+ */
+export function formatMonthBenefitConfirm({ month, cardName, benefitName, transactionCount, spillsOver }: MonthBenefitConfirmArgs): string {
   const m = Number(month.slice(5, 7))
-  return `這會把 ${m} 月整月的 ${cardName} 權益改成 ${benefitName}，影響當月 ${transactionCount} 筆交易`
+  const base = `這會把 ${m} 月整月的 ${cardName} 權益改成 ${benefitName}，影響當月 ${transactionCount} 筆交易`
+  if (!spillsOver) return base
+  const next = m === 12 ? 1 : m + 1
+  return `${base}。之前沒有切換紀錄，${next} 月起到下一筆切換紀錄前也會套用 ${benefitName}`
 }
 
 /** 權益組存檔前：「將清除 5 筆交易的指定權益、2 個商家的預設權益」；都是 0 → null（不提示）。 */
