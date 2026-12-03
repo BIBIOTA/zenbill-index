@@ -89,8 +89,10 @@ export function merchantDefaultsFor(
 /**
  * 使用者手動選的權益，記下當時的帳戶；null = 沒動過（照商家預設／當月權益）。
  * `benefitId: null` = 刻意選「不指定」。
+ * `prefilled: true` = 不是使用者選的，是帶入的預設（發票匯入 match 回應的 `benefit_id`）：
+ * 只在 `override` 模式生效、權益已不合法時視同沒動過，`month` 模式一律忽略（不會誤改當月權益）。
  */
-export type BenefitDraft = { accountId: string; benefitId: string | null } | null
+export type BenefitDraft = { accountId: string; benefitId: string | null; prefilled?: true } | null
 
 export type BenefitDraftAction =
   | { type: 'pick'; accountId: string; benefitId: string | null }
@@ -109,12 +111,26 @@ export function benefitDraftReducer(draft: BenefitDraft, action: BenefitDraftAct
   }
 }
 
-/** 新增 → null；編輯 → 以交易原本的指定權益（含 null）當作手動選擇，不再帶入商家預設。 */
+/** 新增時帶入的預設：發票匯入 `InvoiceMatchResult` 的 `account_id`／`benefit_id`（或表單的 defaultValues）。 */
+export interface BenefitPrefill {
+  account_id?: string | null
+  benefit_id?: string | null
+}
+
+/**
+ * 新增 → null；編輯 → 以交易原本的指定權益（含 null）當作手動選擇，不再帶入商家預設。
+ * 新增且有 `prefill`（帳戶與權益都有值）→ 帶入的預設（`prefilled`），例如發票匯入：
+ * `useReducer(benefitDraftReducer, undefined, () => initialBenefitDraft(editing, matchDefaults))`。
+ */
 export function initialBenefitDraft(
   tx: (Pick<Transaction, 'account_id'> & Partial<Pick<Transaction, 'benefit_id'>>) | null | undefined,
+  prefill?: BenefitPrefill | null,
 ): BenefitDraft {
-  if (!tx) return null
-  return { accountId: tx.account_id, benefitId: tx.benefit_id ?? null }
+  if (tx) return { accountId: tx.account_id, benefitId: tx.benefit_id ?? null }
+  if (prefill?.account_id && prefill.benefit_id) {
+    return { accountId: prefill.account_id, benefitId: prefill.benefit_id, prefilled: true }
+  }
+  return null
 }
 
 // === 記帳表單：欄位狀態 ===
@@ -163,7 +179,12 @@ export function resolveTransactionBenefit({
   }
   const { set } = field
   const inSet = (id: string | null | undefined): id is string => !!id && set.benefits.some((b) => b.id === id)
-  const picked = draft && draft.accountId === accountId ? draft : null
+  const forAccount = draft && draft.accountId === accountId ? draft : null
+  // 帶入的預設：依月底的卡忽略；權益已不合法時視同沒動過（回到商家預設）。
+  const picked =
+    forAccount && (!forAccount.prefilled || (field.mode === 'override' && inSet(forAccount.benefitId)))
+      ? forAccount
+      : null
 
   if (field.mode === 'month') {
     const month = inSet(monthBenefitId) ? monthBenefitId : null

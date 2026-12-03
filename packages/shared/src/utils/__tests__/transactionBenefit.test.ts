@@ -148,6 +148,69 @@ describe('initialBenefitDraft', () => {
     })
     expect(initialBenefitDraft({ account_id: 'cube' })).toEqual({ accountId: 'cube', benefitId: null })
   })
+  it('new transaction with an invoice match prefill → prefilled draft for that account', () => {
+    expect(initialBenefitDraft(null, { account_id: 'cube', benefit_id: 'dining' })).toEqual({
+      accountId: 'cube',
+      benefitId: 'dining',
+      prefilled: true,
+    })
+  })
+  it('prefill without a benefit or an account → untouched (merchant default still applies)', () => {
+    expect(initialBenefitDraft(undefined, { account_id: 'cube', benefit_id: null })).toBeNull()
+    expect(initialBenefitDraft(undefined, { account_id: null, benefit_id: 'dining' })).toBeNull()
+    expect(initialBenefitDraft(undefined, {})).toBeNull()
+  })
+  it('editing ignores the prefill', () => {
+    expect(
+      initialBenefitDraft({ account_id: 'cube', benefit_id: null }, { account_id: 'cube', benefit_id: 'dining' }),
+    ).toEqual({ accountId: 'cube', benefitId: null })
+  })
+})
+
+describe('resolveTransactionBenefit with an invoice prefill', () => {
+  const prefill = initialBenefitDraft(null, { account_id: 'cube', benefit_id: 'dining' })
+
+  it('override: the prefilled benefit is the value and is sent as benefit_id', () => {
+    const r = resolveTransactionBenefit({ accountId: 'cube', merchant: null, benefitSets: sets, draft: prefill })
+    expect(r.value).toBe('dining')
+    expect(r.payloadBenefitId).toBe('dining')
+    expect(r.placeholder).toBeNull()
+  })
+  it('override: prefill wins over the merchant default', () => {
+    const merchant = { default_account_id: 'cube', default_wallet_id: null, default_benefit_id: 'digital' }
+    const r = resolveTransactionBenefit({ accountId: 'cube', merchant, benefitSets: sets, draft: prefill })
+    expect(r.payloadBenefitId).toBe('dining')
+  })
+  it('override: a prefill no longer in the set falls back to the merchant default instead of 不指定', () => {
+    const stale = initialBenefitDraft(null, { account_id: 'cube', benefit_id: 'gone' })
+    const merchant = { default_account_id: 'cube', default_wallet_id: null, default_benefit_id: 'digital' }
+    const r = resolveTransactionBenefit({ accountId: 'cube', merchant, benefitSets: sets, draft: stale })
+    expect(r.payloadBenefitId).toBe('digital')
+  })
+  it('changing card drops the prefill', () => {
+    const draft = benefitDraftReducer(prefill, { type: 'account_changed', accountId: 'richart' })
+    expect(draft).toBeNull()
+    const r = resolveTransactionBenefit({ accountId: 'richart', merchant: null, benefitSets: sets, draft })
+    expect(r.payloadBenefitId).toBeNull()
+  })
+  it('user pick replaces the prefill, including an explicit 不指定', () => {
+    const draft = benefitDraftReducer(prefill, { type: 'pick', accountId: 'cube', benefitId: null })
+    const r = resolveTransactionBenefit({ accountId: 'cube', merchant: null, benefitSets: sets, draft })
+    expect(r.payloadBenefitId).toBeNull()
+  })
+  it('month: a prefill never turns into a month benefit change', () => {
+    const monthPrefill = initialBenefitDraft(null, { account_id: 'unicard', benefit_id: 'up' })
+    const r = resolveTransactionBenefit({
+      accountId: 'unicard',
+      merchant: null,
+      benefitSets: sets,
+      draft: monthPrefill,
+      monthBenefitId: 'any',
+    })
+    expect(r.value).toBe('any')
+    expect(r.monthChange).toBeNull()
+    expect(r.payloadBenefitId).toBeUndefined()
+  })
 })
 
 describe('resolveTransactionBenefit', () => {
