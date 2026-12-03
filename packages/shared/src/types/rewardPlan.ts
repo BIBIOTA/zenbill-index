@@ -432,18 +432,21 @@ export interface MonthBenefitInput {
 /**
  * 權益組 PUT 清除的筆數：判定方式從 `transaction_date` 改成 `month_end`（組內全部）、
  * 或移出帳戶（該帳戶）時，清空交易的指定權益與商家的預設權益。
- *
- * 待 02 定稿：spec 允許「`?dry_run=true` 預覽」或「回應帶 `cleared`」擇一；shared 目前兩者都支援
- * （`useUpdateBenefitSet({ dryRun: true })` 送 `?dry_run=true`，回應的 `cleared` 為選填）。
+ * 預覽：`PUT ?dry_run=true` 回 `data: { cleared }`（不寫入）；正式 PUT 回權益組並帶實際清除的 `cleared`。
  */
 export interface BenefitSetCleared {
   transactions: number
   merchants: number
 }
 
-/** `PUT /reward-benefit-sets/:id` 的回應；`cleared` 在後端支援前可能不存在。 */
+/** `PUT /reward-benefit-sets/:id`（正式）的回應：權益組，加上實際清除的筆數。GET／列表不帶 `cleared`。 */
 export interface BenefitSetUpdateResult extends BenefitSet {
-  cleared?: BenefitSetCleared
+  cleared: BenefitSetCleared
+}
+
+/** `PUT /reward-benefit-sets/:id?dry_run=true` 的回應：只有存檔會清除的筆數，沒有權益組本身。 */
+export interface BenefitSetDryRunResult {
+  cleared: BenefitSetCleared
 }
 
 /**
@@ -452,6 +455,8 @@ export interface BenefitSetUpdateResult extends BenefitSet {
  * 用 `getConflictPlanIds`／`getConflictTransactionCount` 取。
  */
 export interface BenefitDeleteConflict {
-  plan_ids?: string[]
-  transaction_count?: number
+  /** 沒有方案使用時是空陣列 */
+  plan_ids: string[]
+  /** 非刪權益情境（所有回饋相關 409 都帶）為 0 */
+  transaction_count: number
 }

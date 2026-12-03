@@ -5,6 +5,7 @@ import type {
   BenefitSet,
   BenefitSetInput,
   BenefitSetUpdateResult,
+  BenefitSetDryRunResult,
   BenefitSwitch,
   BenefitSwitchInput,
   MonthBenefit,
@@ -58,8 +59,8 @@ export interface UpdateBenefitSetVariables {
   id: string
   input: BenefitSetInput
   /**
-   * 只預覽、不寫入（`?dry_run=true`）：回應的 `cleared` 是存檔會清除的筆數，
-   * 用 `formatBenefitClearPreview` 顯示。待 02 定稿是否採 dry run。
+   * 只預覽、不寫入（`?dry_run=true`）：回應只有 `{ cleared }`（存檔會清除的筆數），
+   * 用 `formatBenefitClearPreview` 顯示。400／404／409 照常回。
    */
   dryRun?: boolean
 }
@@ -76,7 +77,7 @@ export function useUpdateBenefitSet() {
   return useMutation({
     mutationFn: ({ id, input, dryRun }: UpdateBenefitSetVariables) =>
       api
-        .put<ApiResponse<BenefitSetUpdateResult>>(
+        .put<ApiResponse<BenefitSetUpdateResult | BenefitSetDryRunResult>>(
           `/reward-benefit-sets/${id}${dryRun ? '?dry_run=true' : ''}`,
           input,
         )

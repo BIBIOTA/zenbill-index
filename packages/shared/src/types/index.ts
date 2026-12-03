@@ -120,9 +120,9 @@ export interface Transaction {
   wallet: WalletSummary | null
   /**
    * 指定權益：只有依消費當天的權益組會有值，覆蓋這一筆的判定（不動切換紀錄）。
-   * null = 依切換紀錄。欄位上線前的回應沒有這個欄位。
+   * null = 依切換紀錄。列表、建立、更新的回應一律帶這個欄位。
    */
-  benefit_id?: string | null
+  benefit_id: string | null
   invoice_id: string | null
   note: string
   original_amount: number | null
@@ -223,6 +223,12 @@ export interface InvoiceMatchResult {
   category_name?: string
   account_id?: string
   account_name?: string
+  /**
+   * 商家預設權益：有帶入預設帳戶（`account_id`）且該權益對這個帳戶仍合法時才有值，否則 null。
+   * 用 match 結果建交易時當 `benefit_id` 送出（後端不會自動帶入）；表單用
+   * `initialBenefitDraft(undefined, { account_id, benefit_id })` 帶入。
+   */
+  benefit_id?: string | null
 }
 
 // === Category ===
@@ -258,9 +264,9 @@ export interface Merchant {
   default_wallet_id: string | null
   /**
    * 商家預設權益；只在預設帳戶屬於依消費當天的權益組時有值，和帳戶、行動支付成組帶入
-   * （見 `merchantDefaultsFor`）。欄位上線前的回應沒有這個欄位。
+   * （見 `merchantDefaultsFor`）。列表、建立、更新的回應一律帶這個欄位。
    */
-  default_benefit_id?: string | null
+  default_benefit_id: string | null
   /** 所屬通路群組 */
   group_ids: string[]
   created_at: string
