@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api/client'
-import type { BenefitSet, BenefitSwitch } from '../../types'
+import type { BenefitSet, BenefitSwitch, MerchantGroup, RewardPlan } from '../../types'
 import {
   benefitDraftReducer,
   benefitFieldFor,
@@ -17,6 +17,8 @@ import {
   merchantDefaultsFor,
   MONTH_BENEFIT_SAVE_FAILED,
   resolveMerchantDefaultBenefit,
+  merchantBenefitGroupHint,
+  formatMerchantBenefitGroupHint,
   resolveTransactionBenefit,
   isFutureBenefitMonth,
   switchBenefitOn,
@@ -569,5 +571,71 @@ describe('getConflictTransactionCount', () => {
     expect(getConflictTransactionCount(new ApiError(409, 'x', { plan_ids: ['p'] }))).toBe(0)
     expect(getConflictTransactionCount(new ApiError(400, 'x', { transaction_count: 3 }))).toBe(0)
     expect(getConflictTransactionCount(new Error('x'))).toBe(0)
+  })
+})
+
+describe('merchantBenefitGroupHint', () => {
+  const plan = (over: Partial<RewardPlan>): RewardPlan => ({
+    id: 'p', user_id: 'u', name: 'P', rate: 0.027, cap_amount: null, unit_label: 'points', currency: 'TWD',
+    period_type: 'billing_cycle', starts_on: null, ends_on: '2026-12-31', location_type: 'any', countries: [],
+    min_single_amount: null, inclusion_mode: 'auto', note: '', account_ids: ['cube'], merchant_ids: [],
+    excluded_merchant_ids: [], wallet_ids: [], excluded_wallet_ids: [], benefit_id: 'dining', day_condition: 'any',
+    merchant_group_ids: [], excluded_merchant_group_ids: [], holiday_calendar_missing: false,
+    created_at: '', updated_at: '',
+    ...over,
+  } as RewardPlan)
+  const group = (id: string, name: string): MerchantGroup =>
+    ({ id, name, merchant_ids: [], plan_ids: [], created_at: '', updated_at: '' })
+  const groups = [group('g-dining', 'CUBE 樂饗購'), group('g-digital', 'CUBE 玩數位'), group('g-pxmart', '全聯')]
+  const today = new Date(2026, 11, 4)
+  const base = {
+    defaultAccountId: 'cube',
+    defaultBenefitId: 'dining',
+    groupIds: [] as string[],
+    benefitSet: cube,
+    plans: [plan({ merchant_group_ids: ['g-dining'] })],
+    groups,
+    today,
+  }
+
+  it('merchant outside the benefit groups → hint with the group to add', () => {
+    const hint = merchantBenefitGroupHint(base)
+    expect(hint).toEqual({ benefitName: '樂饗購', suggestedGroups: [groups[0]] })
+    expect(formatMerchantBenefitGroupHint(hint!)).toBe('這家不在「樂饗購」方案指定的通路，刷這家不會算加碼。')
+  })
+  it('merchant already in a designated group → no hint', () => {
+    expect(merchantBenefitGroupHint({ ...base, groupIds: ['g-dining'] })).toBeNull()
+  })
+  it('plan designates the merchant directly (editing) → no hint', () => {
+    expect(merchantBenefitGroupHint({ ...base, merchantId: 'm1', plans: [plan({ merchant_ids: ['m1'] })] })).toBeNull()
+  })
+  it('designated but excluded by the same plan → still hints', () => {
+    const plans = [plan({ merchant_group_ids: ['g-dining'], excluded_merchant_group_ids: ['g-pxmart'] })]
+    expect(merchantBenefitGroupHint({ ...base, plans, groupIds: ['g-dining', 'g-pxmart'] })).toEqual({
+      benefitName: '樂饗購', suggestedGroups: [],
+    })
+  })
+  it('benefit plans without merchant designation (e.g. 固定回饋) → no hint', () => {
+    expect(merchantBenefitGroupHint({ ...base, plans: [plan({ location_type: 'overseas' } as Partial<RewardPlan>)] })).toBeNull()
+  })
+  it('ignores expired plans, other benefits and other accounts', () => {
+    const plans = [
+      plan({ merchant_group_ids: ['g-dining'], ends_on: '2026-11-30' }),
+      plan({ merchant_group_ids: ['g-digital'], benefit_id: 'digital' }),
+      plan({ merchant_group_ids: ['g-dining'], account_ids: ['cube-usd'] }),
+    ]
+    expect(merchantBenefitGroupHint({ ...base, plans })).toBeNull()
+  })
+  it('collects groups from every designating plan, deduped in group-list order', () => {
+    const plans = [
+      plan({ merchant_group_ids: ['g-pxmart', 'g-dining'] }),
+      plan({ merchant_group_ids: ['g-dining'] }),
+    ]
+    expect(merchantBenefitGroupHint({ ...base, plans })?.suggestedGroups.map((g) => g.id)).toEqual(['g-dining', 'g-pxmart'])
+  })
+  it('no benefit / data not loaded → null', () => {
+    expect(merchantBenefitGroupHint({ ...base, defaultBenefitId: null })).toBeNull()
+    expect(merchantBenefitGroupHint({ ...base, plans: undefined })).toBeNull()
+    expect(merchantBenefitGroupHint({ ...base, groups: undefined })).toBeNull()
   })
 })

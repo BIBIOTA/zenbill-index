@@ -20,6 +20,8 @@ import type {
   BenefitSetCleared,
   BenefitSwitch,
   Merchant,
+  MerchantGroup,
+  RewardPlan,
   Transaction,
   TransactionBenefit,
   TransactionBenefitSource,
@@ -298,6 +300,74 @@ export function resolveMerchantDefaultBenefit(
     set: field.set,
     value: isBenefitAllowedFor(defaultAccountId, defaultBenefitId, benefitSets) ? defaultBenefitId! : null,
   }
+}
+
+export interface MerchantBenefitGroupHint {
+  /** 預設權益的名稱，例如「樂饗購」 */
+  benefitName: string
+  /** 該權益的有效方案指定、商家還沒加入的群組（照群組清單順序）；可一鍵加入 */
+  suggestedGroups: MerchantGroup[]
+}
+
+export interface MerchantBenefitGroupHintInput {
+  /** 編輯中的商家；新增時沒有（方案直接指定商家只能在編輯時比對） */
+  merchantId?: string | null
+  defaultAccountId: string | null | undefined
+  defaultBenefitId: string | null | undefined
+  /** 表單上目前勾選的所屬群組 */
+  groupIds: readonly string[] | null | undefined
+  /** `resolveMerchantDefaultBenefit(...).set` */
+  benefitSet: BenefitSet | null | undefined
+  plans: readonly RewardPlan[] | null | undefined
+  groups: readonly MerchantGroup[] | null | undefined
+  today?: Date
+}
+
+/**
+ * 商家表單選了預設權益、但商家不在該權益任何一條方案的指定商家（含群組）裡時，提示「不會算加碼」。
+ * 只看今天有效、掛著預設帳戶、且有指定商家或群組的方案；該權益的方案都不限商家（例如固定回饋）就不提示。
+ * 被方案排除的不算涵蓋。資料還沒載入時回 null（不提示）。
+ */
+export function merchantBenefitGroupHint(input: MerchantBenefitGroupHintInput): MerchantBenefitGroupHint | null {
+  const { merchantId, defaultAccountId, defaultBenefitId, benefitSet, plans, groups } = input
+  if (!defaultAccountId || !defaultBenefitId || !benefitSet || !plans || !groups) return null
+  const benefit = benefitSet.benefits.find((b) => b.id === defaultBenefitId)
+  if (!benefit) return null
+
+  const todayStr = localDateString(input.today ?? new Date())
+  const selected = new Set(input.groupIds ?? [])
+  const designating = plans.filter((p) =>
+    p.benefit_id === defaultBenefitId
+    && p.account_ids.includes(defaultAccountId)
+    && (!p.starts_on || p.starts_on.slice(0, 10) <= todayStr)
+    && (!p.ends_on || p.ends_on.slice(0, 10) >= todayStr)
+    && (p.merchant_ids.length > 0 || p.merchant_group_ids.length > 0),
+  )
+  if (designating.length === 0) return null
+
+  const hits = (merchantIds: readonly string[], groupIds: readonly string[]) =>
+    (!!merchantId && merchantIds.includes(merchantId)) || groupIds.some((g) => selected.has(g))
+  const covered = designating.some((p) =>
+    hits(p.merchant_ids, p.merchant_group_ids) && !hits(p.excluded_merchant_ids, p.excluded_merchant_group_ids),
+  )
+  if (covered) return null
+
+  const suggestedIds = new Set(designating.flatMap((p) => p.merchant_group_ids).filter((g) => !selected.has(g)))
+  // 沿用 `GET /merchant-groups` 的順序（後端已依名稱排序）
+  const suggestedGroups = groups.filter((g) => suggestedIds.has(g.id))
+  return { benefitName: benefit.name, suggestedGroups }
+}
+
+/** 「這家不在「樂饗購」方案指定的通路，刷這家不會算加碼。」 */
+export function formatMerchantBenefitGroupHint(hint: MerchantBenefitGroupHint): string {
+  return `這家不在「${hint.benefitName}」方案指定的通路，刷這家不會算加碼。`
+}
+
+function localDateString(d: Date): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
 }
 
 /** 當月權益的月份（`YYYY-MM`），取自 `occurred_at` 前 7 碼（同 `recentTransactions` 的日期慣例）。 */
