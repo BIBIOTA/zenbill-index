@@ -638,7 +638,7 @@ export interface SharedExpense {
   linked_transaction_from_invoice?: boolean
   /** 共同備註：兩人共用的一段純文字（可換行，上限 SHARED_EXPENSE_NOTE_MAX code point）。不是個人交易的備註。 */
   note: string
-  /** 已綁定的圖片，依上傳順序。list 回應會省略（只有 image_count），get／create／update 才帶。 */
+  /** 已綁定的圖片，依顯示順序，url／thumb_url 為相對 API origin 的簽章網址（約 1–2 小時有效）。list 與 get／create／update 都帶。 */
   images?: SharedExpenseImage[]
   /** 圖片張數；list 也帶。 */
   image_count: number
