@@ -501,6 +501,42 @@ class SummaryTest(unittest.TestCase):
 
 
 class ExtractionTest(unittest.TestCase):
+    def test_ctbc_text_layer_requires_summary_labels(self):
+        self.assertFalse(unattended.ctbc_text_layer_usable("115 12 5,280"))
+        self.assertTrue(
+            unattended.ctbc_text_layer_usable(
+                "本期應繳總額 5,280\n結帳日 115/12/07\n卡號末四碼 0202"
+            )
+        )
+
+    def test_ctbc_broken_text_layer_uses_ocr(self):
+        with mock.patch.object(unattended, "_decrypt_pdf") as decrypt, \
+                mock.patch.object(unattended, "_extract_text_layer", return_value="broken"), \
+                mock.patch.object(
+                    unattended,
+                    "extract_ctbc_ocr",
+                    return_value="本期應繳總額 5,280\n結帳日 115/12/07",
+                ) as ocr:
+            decrypt.return_value.__enter__.return_value = Path("decrypted.pdf")
+            result = unattended.extract_pdf_text(
+                Path("statement.pdf"), "bank-secret", bank_id="ctbc"
+            )
+
+        self.assertIn("本期應繳總額", result)
+        ocr.assert_called_once()
+
+    def test_non_ctbc_never_uses_ctbc_ocr(self):
+        with mock.patch.object(unattended, "_decrypt_pdf") as decrypt, \
+                mock.patch.object(unattended, "_extract_text_layer", return_value="broken"), \
+                mock.patch.object(unattended, "extract_ctbc_ocr") as ocr:
+            decrypt.return_value.__enter__.return_value = Path("decrypted.pdf")
+            result = unattended.extract_pdf_text(
+                Path("statement.pdf"), "bank-secret", bank_id="taishin"
+            )
+
+        self.assertEqual(result, "broken")
+        ocr.assert_not_called()
+
     @mock.patch("subprocess.run")
     @mock.patch("shutil.which")
     def test_keychain_reader_uses_fixed_primary_profile(self, which, run):
