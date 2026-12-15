@@ -274,7 +274,7 @@ export function getLedgerBalanceDisplay(
 
 /**
  * One character for a person's avatar: the last character of a CJK name
- * (小安 → 安, as people are called), the first letter of a Latin one (Momo → Z).
+ * (小安 → 安, as people are called), the first letter of a Latin one (Momo → M).
  */
 export function partyInitial(name: string): string {
   const trimmed = name.trim()

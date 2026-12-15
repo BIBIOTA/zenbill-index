@@ -305,7 +305,7 @@ describe('partyInitial', () => {
   })
 
   it('uses the first letter of a Latin name, uppercased', () => {
-    expect(partyInitial('Momo')).toBe('Z')
+    expect(partyInitial('Momo')).toBe('M')
     expect(partyInitial('mei.lin')).toBe('M')
   })
 
