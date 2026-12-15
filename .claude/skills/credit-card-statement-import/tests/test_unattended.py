@@ -539,6 +539,42 @@ class ExtractionTest(unittest.TestCase):
 
     @mock.patch("subprocess.run")
     @mock.patch("shutil.which")
+    def test_ctbc_ocr_rasterizes_two_pages_and_runs_fixed_helper(self, which, run):
+        which.side_effect = lambda name: f"/usr/bin/{name}"
+        run.side_effect = [
+            mock.Mock(returncode=0, stdout="", stderr=""),
+            mock.Mock(returncode=0, stdout="", stderr=""),
+            mock.Mock(returncode=0, stdout="本期應繳總額 5,280", stderr=""),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "ctbc-1.png").touch()
+            (root / "ctbc-2.png").touch()
+            text = unattended.extract_ctbc_ocr(Path("decrypted.pdf"), root)
+
+        self.assertIn("本期應繳總額", text)
+        raster_call = run.call_args_list[0].args[0]
+        self.assertEqual(raster_call[1:5], ["-f", "1", "-l", "2"])
+        self.assertIn("300", raster_call)
+        compiler_call = run.call_args_list[1].args[0]
+        self.assertTrue(str(compiler_call[-3]).endswith("vision_ocr.swift"))
+        self.assertNotIn("password", repr(run.call_args_list))
+
+    @mock.patch("subprocess.run")
+    @mock.patch("shutil.which")
+    def test_ctbc_ocr_failure_has_stable_safe_code(self, which, run):
+        which.side_effect = lambda name: f"/usr/bin/{name}"
+        run.return_value = mock.Mock(returncode=1, stdout="", stderr="sensitive details")
+
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(unattended.UnattendedError) as raised:
+                unattended.extract_ctbc_ocr(Path("decrypted.pdf"), Path(directory))
+
+        self.assertEqual(raised.exception.code, "CTBC_OCR_FAILED")
+        self.assertNotIn("sensitive details", str(raised.exception))
+
+    @mock.patch("subprocess.run")
+    @mock.patch("shutil.which")
     def test_keychain_reader_uses_fixed_primary_profile(self, which, run):
         which.return_value = "/usr/bin/security"
         run.return_value = mock.Mock(returncode=0, stdout="A123456789\n", stderr="")
@@ -629,7 +665,9 @@ class ExtractionTest(unittest.TestCase):
             result = unattended.extract_bank_pdf_text(
                 Path("statement.pdf"), "taishin", "2026-10")
         self.assertEqual(result, "statement text")
-        extract.assert_called_once_with(Path("statement.pdf"), "890203")
+        extract.assert_called_once_with(
+            Path("statement.pdf"), "890203", bank_id="taishin"
+        )
 
     @mock.patch("subprocess.run")
     @mock.patch("shutil.which")

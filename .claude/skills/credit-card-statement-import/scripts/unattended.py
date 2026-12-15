@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from email.utils import parseaddr
@@ -41,6 +42,7 @@ PASSWORD_STRATEGIES = {
     "identity_suffix_2_birth_mmdd",
     "identity_suffix_4_birth_mmdd",
 }
+CTBC_REQUIRED_TEXT_MARKERS = ("本期應繳", "結帳日")
 BANK_CONFIG_FIELDS = {
     "display_name",
     "sender_addresses",
@@ -487,9 +489,9 @@ def credentials_status():
     return result
 
 
-def extract_pdf_text(pdf_path, password):
+@contextmanager
+def _decrypt_pdf(pdf_path, password):
     qpdf = _required_program("qpdf")
-    pdftotext = _required_program("pdftotext")
 
     with tempfile.TemporaryDirectory(prefix="zenbill-statement-") as directory:
         decrypted = Path(directory) / "decrypted.pdf"
@@ -537,19 +539,91 @@ def extract_pdf_text(pdf_path, password):
                     )
         finally:
             password = None
-        text_run = subprocess.run(
-            [pdftotext, "-layout", str(decrypted), "-"],
-            capture_output=True, text=True,
+        yield decrypted
+
+
+def _extract_text_layer(decrypted):
+    pdftotext = _required_program("pdftotext")
+    text_run = subprocess.run(
+        [pdftotext, "-layout", str(decrypted), "-"],
+        capture_output=True, text=True,
+    )
+    if text_run.returncode != 0:
+        raise UnattendedError(
+            "PDF_TEXT_EXTRACTION_FAILED",
+            "pdftotext could not read the statement",
         )
-        if text_run.returncode != 0:
-            raise UnattendedError("PDF_TEXT_EXTRACTION_FAILED", "pdftotext could not read the statement")
-        return text_run.stdout
+    return text_run.stdout
+
+
+def ctbc_text_layer_usable(text):
+    return all(marker in text for marker in CTBC_REQUIRED_TEXT_MARKERS)
+
+
+def extract_ctbc_ocr(decrypted_pdf, directory):
+    pdftoppm = _required_program("pdftoppm")
+    swiftc = _required_program("swiftc")
+    prefix = Path(directory) / "ctbc"
+    raster_run = subprocess.run(
+        [
+            pdftoppm,
+            "-f", "1",
+            "-l", "2",
+            "-r", "300",
+            "-png",
+            str(decrypted_pdf),
+            str(prefix),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if raster_run.returncode != 0:
+        raise UnattendedError("CTBC_OCR_FAILED", "CTBC statement rasterization failed")
+
+    images = sorted(Path(directory).glob("ctbc-*.png"))
+    if not images:
+        raise UnattendedError("CTBC_OCR_FAILED", "CTBC statement rasterization failed")
+
+    helper = Path(directory) / "vision-ocr"
+    source = Path(__file__).with_name("vision_ocr.swift")
+    compile_run = subprocess.run(
+        [
+            swiftc,
+            "-framework", "Vision",
+            "-framework", "ImageIO",
+            "-framework", "CoreGraphics",
+            str(source),
+            "-o", str(helper),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if compile_run.returncode != 0:
+        raise UnattendedError("CTBC_OCR_FAILED", "Vision OCR helper could not be compiled")
+
+    ocr_run = subprocess.run(
+        [str(helper), *(str(image) for image in images)],
+        capture_output=True,
+        text=True,
+    )
+    if ocr_run.returncode != 0 or not ocr_run.stdout.strip():
+        raise UnattendedError("CTBC_OCR_FAILED", "Vision OCR could not read the statement")
+    return ocr_run.stdout
+
+
+def extract_pdf_text(pdf_path, password, bank_id=None):
+    with _decrypt_pdf(pdf_path, password) as decrypted:
+        text = _extract_text_layer(decrypted)
+        if bank_id != "ctbc" or ctbc_text_layer_usable(text):
+            return text
+        ocr_text = extract_ctbc_ocr(decrypted, decrypted.parent)
+        return f"{text}\n\n--- CTBC OCR pages 1-2 ---\n{ocr_text}"
 
 
 def extract_bank_pdf_text(pdf_path, bank_id, statement_month):
     password = derive_bank_password(bank_id, statement_month)
     try:
-        return extract_pdf_text(pdf_path, password)
+        return extract_pdf_text(pdf_path, password, bank_id=bank_id)
     finally:
         password = None
 
