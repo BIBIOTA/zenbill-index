@@ -108,6 +108,13 @@ docker exec zenbill_postgres psql -U zenbill -d zenbill_prod -c \
 | 含 `Samsung Pay`（永豐等） | Samsung Pay |
 | 含 `Google Pay`，或商家名稱前綴 `G-` | Google Pay |
 | 含 `Garmin Pay` | Garmin Pay |
+| 含 `ＴＳ＊台新ＰＡＹ`（台新，全形，如 `全家－ＴＳ＊台新ＰＡＹ`） | 台新 Pay+ |
+| 商家名稱前綴 `S-`（永豐，如 `S- ＰＣＨＯＭＥ１`） | Samsung Pay |
+| 前綴 `MF-`（永豐） | **不是**行動支付，不處理 |
+| 前綴 `連加＊`（玉山、永豐等，如 `連加＊拉亞漢堡`、`連加＊ＬＩＮＥＰＡＹ＊…`） | LINE Pay |
+| 前綴 `全支付—`（玉山，如 `全支付—全聯`） | 全支付 |
+| 商家名稱**後綴**單一字母（中信，如 `統一時代百貨台北店Ｓ`）：A＝Apple Pay、G＝Google Pay、H＝Hami Pay、S＝Samsung Pay、T＝台灣行動支付、M＝Garmin Pay、F＝Google Pay SE、Q＝中信錢包（帳單附註有代號表） | 依代號 |
+| `愛金卡－統一超商實體門`（中信 Uniopen） | icash Pay（推斷；中信代號表沒有 icash Pay） |
 
 **判定**：
 
