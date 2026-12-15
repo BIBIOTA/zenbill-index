@@ -765,6 +765,11 @@ class SkillContractTest(unittest.TestCase):
             "zenbill.credit-card-statement.<bank>",
             "不會自動刪除",
             "中信信用卡帳單只接受精確主旨",
+            "中信限定 OCR fallback",
+            "前兩頁",
+            "run-scoped 暫存目錄",
+            "CTBC_OCR_FAILED",
+            "一般文字層仍是主要來源",
             "--part-id \"$PART_ID\"",
             "不得用 `attachmentId` 當識別",
         ]

@@ -186,6 +186,8 @@ python3 $U credentials-check
 python3 $U extract-text --bank "$BANK_ID" --statement-month "$YYYY_MM" --input "$PDF_PATH"
 ```
 
+中信限定 OCR fallback：一般文字層仍是主要來源；只有已通過精確寄件者、主旨與附件檔名檢查的中信信用卡帳單，在文字層缺少 `本期應繳` 或 `結帳日` 標籤時，才可把解密 PDF 的前兩頁轉成圖片並使用本機 macOS Vision OCR。固定 Swift helper、圖片、解密 PDF 與 OCR 文字都只能存在同一個 run-scoped 暫存目錄，結束時一併刪除；不得寫入 repo、狀態檔或 log。圖片轉換、helper 編譯、OCR 執行或空白輸出任一失敗，都回報 `CTBC_OCR_FAILED` 並保持零寫入。OCR 只補足可讀文字，不放寬欄位證據、帳戶唯一映射、帳期、manual conflict 或原子 batch 的任何安全檢查。
+
 禁止改用 `pdftotext -upw`，因為密碼會出現在 process argv。PDFKit helper 必須從 repo 內固定 Objective-C source 編譯到 run-scoped 暫存目錄，輸入、輸出路徑可以在 argv，密碼不可以；結束時與解密副本一起刪除。下列錯誤只能記錄代碼，不得記錄 Keychain 值或推導密碼：
 
 - `IDENTITY_NOT_CONFIGURED`、`BIRTH_DATE_NOT_CONFIGURED`：`retryable_error`。
