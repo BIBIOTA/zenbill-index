@@ -49,3 +49,7 @@ vendor/
 
 # React Native app (tracked in zenbill-app repo)
 app/
+
+# Local scratch output (statements, snapshots) and tool state
+tmp/
+.superpowers/
