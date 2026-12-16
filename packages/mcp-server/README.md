@@ -37,7 +37,81 @@
 
 這些限制**由後端強制執行**。這個 MCP server 不提供帳本寫入工具、工具參數也不暴露 `payment_account_id` 之類的欄位，但那只是縱深防禦——安全性不依賴這一層。
 
-## 設定
+## 安裝（remote MCP + OAuth，建議）
+
+ZenBill 的 remote MCP 走 Streamable HTTP，網址是 `https://<mcp-host>/mcp`。第一次連線時 client 會收到 401，依 `WWW-Authenticate` 找到 `/.well-known/oauth-protected-resource`，再到 ZenBill 的 OAuth 授權頁登入、勾選要給的權限。不必手動簽 token，也不用把 token 貼進設定檔。
+
+授權頁每一項 scope 都可以取消勾選；被取消的工具不會消失，呼叫時回 `insufficient_scope: missing required scope: ...`。撤銷授權在 web 或 App 設定頁的「已授權的 agent」。
+
+### Claude Code
+
+```bash
+claude mcp add --transport http zenbill https://<mcp-host>/mcp
+```
+
+接著在 Claude Code 裡跑 `/mcp`，選 `zenbill` → Authenticate，瀏覽器會打開授權頁。token 過期或被撤銷時，同樣用 `/mcp` 重新登入。
+
+### OpenClaw
+
+```bash
+openclaw mcp add zenbill https://<mcp-host>/mcp --transport streamable-http --auth oauth
+openclaw mcp login zenbill
+```
+
+- **transport 一定要明寫** `streamable-http`，否則 OpenClaw 可能用舊的 SSE transport 連線而失敗。
+- 用 OAuth 時，設定裡的靜態 `headers`（例如手填的 `Authorization`）會被忽略，不要再放 `zbat_` token。
+- gateway 沒有瀏覽器（headless）時：在自己的電腦打開 `openclaw mcp login zenbill` 印出的網址，授權完成後把頁面上的授權碼貼回去：
+
+  ```bash
+  openclaw mcp login zenbill --code <authorization-code>
+  ```
+
+### Muse Code
+
+先依 Muse 的方式把 `https://<mcp-host>/mcp` 加成名為 `zenbill` 的 MCP server，再登入：
+
+```bash
+muse mcp login zenbill
+```
+
+### 自架 HTTP server
+
+```bash
+pnpm --filter @zenbill/mcp-server build
+ZENBILL_API_URL=http://localhost:8080/api/v1 \
+MCP_PUBLIC_ORIGIN=https://<dev-mcp-host> \
+  pnpm --filter @zenbill/mcp-server start:http
+```
+
+或用 Docker（在 repo 根目錄 build，需要 pnpm workspace 和 lockfile）：
+
+```bash
+docker build -f packages/mcp-server/Dockerfile -t zenbill-mcp .
+docker run --rm -p 127.0.0.1:3030:3030 \
+  -e ZENBILL_API_URL=http://<api-host>:8080/api/v1 \
+  -e MCP_PUBLIC_ORIGIN=https://<mcp-host> \
+  zenbill-mcp
+```
+
+| 環境變數 | 預設 | 說明 |
+|---|---|---|
+| `ZENBILL_API_URL` | `http://localhost:8080/api/v1` | API 位址，需含 `/api/v1` |
+| `MCP_PUBLIC_ORIGIN` | `http://127.0.0.1:<PORT>` | client 看到的 origin（不含路徑）。`resource` = `<MCP_PUBLIC_ORIGIN>/mcp`，必須跟 backend 的 `ZENBILL_MCP_RESOURCE` 一致 |
+| `ZENBILL_OAUTH_ISSUER` | 同 `MCP_PUBLIC_ORIGIN` | metadata 裡的 `authorization_servers` |
+| `MCP_ALLOWED_ORIGINS` | 無 | 逗號分隔，額外允許的瀏覽器 `Origin`；`MCP_PUBLIC_ORIGIN` 一律允許，沒帶 `Origin` 的非瀏覽器 client 也允許 |
+| `PORT` | `3030` | 監聽 port |
+| `MCP_BIND_HOST` | `127.0.0.1`（Docker image 是 `0.0.0.0`） | 監聽位址 |
+
+HTTP server 的行為：
+
+- `GET /.well-known/oauth-protected-resource`（也接受 `/.well-known/oauth-protected-resource/mcp`）：RFC 9728 metadata，含 `resource`、`authorization_servers`、`scopes_supported`、`bearer_methods_supported: ["header"]`。
+- `POST /mcp`：stateless，每個請求用它自己的 bearer token 建一個 API client，不共用、不快取、不寫 log。沒帶或格式錯誤的 `Authorization` 回 401，附 `WWW-Authenticate: Bearer resource_metadata="<MCP_PUBLIC_ORIGIN>/.well-known/oauth-protected-resource"`；backend 拒絕 token（401）時，整個 HTTP 回應改成 401 `error="invalid_token"`，讓 client 重新授權。
+- `GET`、`DELETE /mcp` 回 405（沒有 session）。不在允許清單的瀏覽器 `Origin` 回 403。
+- token 是否有效、是否發給這個 resource、帶了哪些 scope，**全部由 backend 判斷**；這個 server 只轉發。見 [SECURITY.md](./SECURITY.md)。
+
+## 安裝（stdio + `zbat_` token，開發／備援）
+
+本機 agent 也可以直接跑 stdio 版，用手動簽發的靜態 token。
 
 ### 1. 簽發 agent token
 
@@ -96,7 +170,7 @@ pnpm --filter @zenbill/mcp-server build
   "mcpServers": {
     "zenbill": {
       "command": "node",
-      "args": ["/Users/yuki/projects/zen-bill/packages/mcp-server/dist/index.js"],
+      "args": ["<path-to-repo>/packages/mcp-server/dist/index.js"],
       "env": {
         "ZENBILL_API_URL": "http://localhost:8090/api/v1",
         "ZENBILL_AGENT_TOKEN": "zbat_..."
@@ -178,15 +252,16 @@ partner 會看到資料從 Sheet 上消失，而那既不是他本人的操作�
 
 | 狀況 | Agent 會收到 | 該怎麼辦 |
 |---|---|---|
-| Token 已撤銷／過期 | 提示重新簽發 | 跑 `agent_token issue` |
-| 缺少 scope | `missing required scope: ...` | 用正確的 scope 重簽 |
+| Token 已撤銷／過期（OAuth） | HTTP 401，client 提示重新登入 | Claude Code `/mcp`、`openclaw mcp login zenbill`、`muse mcp login zenbill` |
+| Token 已撤銷／過期（`zbat_`） | 提示重新簽發 | 跑 `agent_token issue` |
+| 缺少 scope | `insufficient_scope: missing required scope: ...`（stdio 版沒有 `insufficient_scope:` 前綴） | 重新授權並勾選該 scope／用正確的 scope 重簽 |
 | 端點不開放給 agent | `not available to agent tokens` | 這件事只能在 App 裡做 |
 | 刪除已連動交易的明細 | `linked to a personal transaction; delete it from the ZenBill app instead` | 到 App 刪除該筆 |
 | 新增 INCOME／TRANSFER | `agent tokens can only record expenses (EXPENSE); …` | 到 App 記 |
 | 改、刪、標記人建的交易 | `agent tokens can only change/mark transactions an agent created; …` | 到 App 改 |
 | 刪除屬於共同支出的交易 | `this transaction belongs to a shared expense; delete it in the app` | 到 App 刪 |
 
-401（憑證失效）與 403（不被允許）刻意分開——前者要換 token，後者換 token 沒有用。
+401（憑證失效）與 403（不被允許）刻意分開——前者要換 token 或重新授權，後者換 token 沒有用（`insufficient_scope` 除外：重新授權時勾選該 scope）。
 
 ## 實作註記
 
@@ -195,3 +270,4 @@ partner 會看到資料從 Sheet 上消失，而那既不是他本人的操作�
 - **`date` 參數轉成 `YYYY-MM-DDT00:00:00Z`** 送給交易 API，與 App 既有資料的形狀一致。
 - **`create_expense` 的寫入後進度**取該筆日期所在那一期（先試 offset 0，不在期間內再試 -1）。
 - **型別在本套件內定義**，未重用 `@zenbill/shared`：該套件進入點 re-export React hooks 且沒有 build 產物，Node ESM 建置無法消費。
+- **工具定義跟 transport 分開。** `src/tools.ts` 的 `createZenBillServer(client, hooks)` 註冊全部工具；`src/index.ts`（stdio）整個 process 建一次，`src/http.ts`（Streamable HTTP）每個請求各建一次。新增工具只改 `tools.ts`，兩種 transport 同時生效。
