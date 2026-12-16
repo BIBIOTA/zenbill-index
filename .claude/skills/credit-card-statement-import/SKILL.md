@@ -200,6 +200,13 @@ python3 $U extract-text --bank "$BANK_ID" --statement-month "$YYYY_MM" --input "
 
 - 對每列執行 `cycle`；`needs_confirmation: true` 或沒有結帳日就標成 `permanent_error`。
 - 多幣別各自對到相同幣別帳戶，不換匯。
+- 台新整合帳單不會直接印逐卡小計；必須把 `extract-text` 的完整輸出保存於 run-scoped 暫存檔，再以帳單摘要的整體 `本期新增款項` 執行：
+
+  ```bash
+  python3 $U taishin-subtotals --input "$TEXT_PATH" --total "$DECLARED_TOTAL"
+  ```
+
+  只接受 `matches: true` 的 `parts`，依 `card_last4` 對應 `banks.json`；不得由 agent 自行心算或推測。卡別區段、交易金額欄或總額核對失敗時整份 `permanent_error`、零寫入。
 - 整合帳單先執行 `combined`；差額不為零或差額歸屬需判斷就整份 `permanent_error`，不得沿用互動模式的人工差額決策。
 - 一封 PDF 的所有列放入同一份 batch JSON；JSON 不得含密碼、完整卡號或帳單全文。
 

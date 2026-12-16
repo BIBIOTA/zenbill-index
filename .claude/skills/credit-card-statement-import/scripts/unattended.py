@@ -17,6 +17,13 @@ from pathlib import Path
 from urllib.parse import quote
 
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from taishin_subtotals import TaishinSubtotalError, parse_card_subtotals
+
+
 STATE_VERSION = 1
 SKILL_DIR = Path(__file__).resolve().parents[1]
 BANKS_PATH = SKILL_DIR / "banks.json"
@@ -681,6 +688,17 @@ def cmd_summary(args):
     print(json.dumps({"title": "信用卡帳單已更新", "body": notification_summary(entries)}, ensure_ascii=False))
 
 
+def cmd_taishin_subtotals(args):
+    with open(args.input, encoding="utf-8") as source:
+        text = source.read()
+    try:
+        total = Decimal(args.total.replace(",", ""))
+        result = parse_card_subtotals(text, total)
+    except TaishinSubtotalError as exc:
+        raise UnattendedError(exc.code, str(exc)) from exc
+    print(json.dumps(result, ensure_ascii=False))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -723,6 +741,11 @@ def main():
     summary = sub.add_parser("summary")
     summary.add_argument("--input", required=True, help="JSON array path, or - for stdin")
     summary.set_defaults(func=cmd_summary)
+
+    taishin = sub.add_parser("taishin-subtotals")
+    taishin.add_argument("--input", required=True, help="extracted layout text path")
+    taishin.add_argument("--total", required=True, help="declared integrated TWD total")
+    taishin.set_defaults(func=cmd_taishin_subtotals)
 
     args = parser.parse_args()
     try:

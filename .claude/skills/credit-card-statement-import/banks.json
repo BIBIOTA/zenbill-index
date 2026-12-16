@@ -29,8 +29,8 @@
     "password_strategy": "identity_suffix_2_birth_mmdd",
     "effective_from": "2024-12",
     "account_hints": [
-      {"account_name": "台新flygo信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
-      {"account_name": "台新gogo信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+      {"account_name": "台新flygo信用卡", "currency": "TWD", "card_last4": "0102", "card_name_aliases": []},
+      {"account_name": "台新gogo信用卡", "currency": "TWD", "card_last4": "0101", "card_name_aliases": []}
     ]
   },
   "cathay": {

@@ -177,11 +177,19 @@ class BankConfigTest(unittest.TestCase):
                     self.assertNotIn(obsolete, bank)
                 self.assertTrue(bank["account_hints"])
 
+    def test_taishin_card_last4_hints_match_statement_sections(self):
+        hints = unattended.load_banks()["taishin"]["account_hints"]
+        by_account = {hint["account_name"]: hint["card_last4"] for hint in hints}
+        self.assertEqual(by_account["台新gogo信用卡"], "0101")
+        self.assertEqual(by_account["台新flygo信用卡"], "0102")
+
     # Last-4 printed on 2026-11 (and earlier) statements, confirmed by the user.
     # 玉山熊本熊 and 永豐幣倍 are one physical card split into two currency accounts.
     CONFIRMED_CARD_LAST4 = {
         "中國信託Uniopen聯名卡": "0201",
         "中華電信聯名卡": "0202",
+        "台新flygo信用卡": "0102",
+        "台新gogo信用卡": "0101",
         "國泰cube信用卡": "0301",
         "永豐Sports信用卡": "0401",
         "永豐幣倍卡": "0402",
@@ -739,6 +747,35 @@ class ExtractionTest(unittest.TestCase):
         self.assertEqual(output.getvalue(), "statement text")
         extract.assert_called_once_with(Path("statement.pdf"), "taishin", "2026-10")
 
+    def test_taishin_subtotals_cli_emits_verified_parts(self):
+        text = """
+                    Richart卡 (卡號末四碼:0101)
+115/11/12 115/11/16 全家                                      32        TW
+                    Richart卡 (卡號末四碼:0102)
+115/11/12 115/11/17 商店                                      10        TW
+"""
+        output = io.StringIO()
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as source:
+            source.write(text)
+            source.flush()
+            argv = [
+                "unattended.py", "taishin-subtotals",
+                "--input", source.name,
+                "--total", "42",
+            ]
+            with mock.patch("sys.argv", argv), redirect_stdout(output):
+                unattended.main()
+
+        result = json.loads(output.getvalue())
+        self.assertEqual(
+            result["parts"],
+            [
+                {"card_last4": "0101", "amount_due": "32"},
+                {"card_last4": "0102", "amount_due": "10"},
+            ],
+        )
+        self.assertTrue(result["matches"])
+
 
 class SkillContractTest(unittest.TestCase):
     def test_unattended_workflow_preserves_safety_invariants(self):
@@ -770,6 +807,7 @@ class SkillContractTest(unittest.TestCase):
             "run-scoped 暫存目錄",
             "CTBC_OCR_FAILED",
             "一般文字層仍是主要來源",
+            "taishin-subtotals",
             "--part-id \"$PART_ID\"",
             "不得用 `attachmentId` 當識別",
         ]
