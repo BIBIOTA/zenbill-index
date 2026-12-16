@@ -4,7 +4,8 @@
 Subcommands (all print JSON):
 
     accounts  [--name KW] [--db DB]
-        Active CREDIT accounts: id, name, currency, closing_day, payment_due_day.
+        Active CREDIT accounts: id, name, type, currency, closing_day,
+        payment_due_day, archived_at.
 
     cycle     --closing-day N --statement-date YYYY-MM-DD
         The ZenBill cycle whose end is the latest one on or before the bank's
@@ -43,6 +44,7 @@ import json
 import re
 import subprocess
 import sys
+import urllib.request
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -185,8 +187,8 @@ def cmd_accounts(args):
     if args.name:
         where += " AND name ILIKE " + sql_lit(f"%{args.name}%")
     rows = psql_json(args.db, (
-        "SELECT COALESCE(json_agg(a ORDER BY a.name), '[]') FROM (SELECT id, name, currency, "
-        f"closing_day, payment_due_day FROM accounts WHERE {where}) a;"))
+        "SELECT COALESCE(json_agg(a ORDER BY a.name), '[]') FROM (SELECT id, name, type, currency, "
+        f"closing_day, payment_due_day, archived_at FROM accounts WHERE {where}) a;"))
     print(json.dumps(rows, ensure_ascii=False, indent=1, default=str))
 
 
@@ -266,6 +268,315 @@ def cmd_estimate(args):
 
 OPTIONAL = ["minimum_due", "due_date", "statement_date", "previous_balance",
             "payments_credited", "new_charges", "note"]
+
+BATCH_REQUIRED = {"account_id", "cycle_end", "amount_due"}
+BATCH_ALLOWED = BATCH_REQUIRED | set(OPTIONAL)
+BATCH_AMOUNT_FIELDS = {"amount_due", "minimum_due", "previous_balance",
+                       "payments_credited", "new_charges"}
+BATCH_DATE_FIELDS = {"cycle_end", "due_date", "statement_date"}
+
+
+class BatchInputError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _batch_error(code: str, message: str):
+    raise BatchInputError(code, message)
+
+
+def validate_batch_payload(payload):
+    if not isinstance(payload, dict) or set(payload) != {"entries"}:
+        _batch_error("INVALID_PAYLOAD", "payload must contain only an entries array")
+    raw_entries = payload["entries"]
+    if not isinstance(raw_entries, list) or not raw_entries:
+        _batch_error("INVALID_PAYLOAD", "entries must be a non-empty array")
+
+    entries = []
+    seen = set()
+    for index, raw in enumerate(raw_entries):
+        if not isinstance(raw, dict):
+            _batch_error("INVALID_ENTRY", f"entry {index} must be an object")
+        unknown = set(raw) - BATCH_ALLOWED
+        if unknown:
+            _batch_error("UNKNOWN_FIELD", f"entry {index} has unsupported fields: {', '.join(sorted(unknown))}")
+        missing = BATCH_REQUIRED - set(raw)
+        if missing:
+            _batch_error("MISSING_FIELD", f"entry {index} is missing: {', '.join(sorted(missing))}")
+
+        normalized = {}
+        try:
+            normalized["account_id"] = arg_uuid(str(raw["account_id"]))
+            for name in BATCH_DATE_FIELDS:
+                value = raw.get(name)
+                normalized[name] = arg_date(str(value)) if value is not None else None
+            for name in BATCH_AMOUNT_FIELDS:
+                value = raw.get(name)
+                normalized[name] = arg_amount(str(value)) if value is not None else None
+        except argparse.ArgumentTypeError as exc:
+            _batch_error("INVALID_FIELD", f"entry {index}: {exc}")
+
+        note = raw.get("note")
+        if note is not None and not isinstance(note, str):
+            _batch_error("INVALID_FIELD", f"entry {index}: note must be a string or null")
+        normalized["note"] = note
+
+        key = (normalized["account_id"], normalized["cycle_end"])
+        if key in seen:
+            _batch_error("DUPLICATE_ENTRY", f"entry {index} duplicates account_id and cycle_end")
+        seen.add(key)
+        entries.append(normalized)
+    return entries
+
+
+def _jsonable_entry(entry):
+    return {key: (value.isoformat() if isinstance(value, date) else str(value) if isinstance(value, Decimal) else value)
+            for key, value in entry.items()}
+
+
+def batch_sql(entries, rollback: bool) -> str:
+    payload = json.dumps([_jsonable_entry(entry) for entry in entries], ensure_ascii=False)
+    return f"""BEGIN;
+LOCK TABLE credit_card_statements IN SHARE ROW EXCLUSIVE MODE;
+WITH input AS (
+  SELECT * FROM jsonb_to_recordset({sql_lit(payload)}::jsonb) AS i(
+    account_id uuid, cycle_end date, amount_due numeric,
+    minimum_due numeric, due_date date, statement_date date,
+    previous_balance numeric, payments_credited numeric, new_charges numeric,
+    note text
+  )
+), checked AS (
+  SELECT i.*, a.id AS matched_account_id, a.user_id, a.type AS account_type,
+         a.closing_day, s.source AS existing_source,
+         (
+           i.cycle_end = date_trunc('month', i.cycle_end)::date + (a.closing_day - 1)::integer
+           OR i.cycle_end = (date_trunc('month', i.cycle_end) - interval '1 month')::date + (a.closing_day - 1)::integer
+         ) AS valid_cycle_end
+    FROM input i
+    LEFT JOIN accounts a ON a.id = i.account_id
+    LEFT JOIN credit_card_statements s
+      ON s.account_id = i.account_id AND s.cycle_end = i.cycle_end
+), problem AS (
+  SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM checked WHERE matched_account_id IS NULL) THEN 'ACCOUNT_NOT_FOUND'
+    WHEN EXISTS (SELECT 1 FROM checked WHERE account_type <> 'CREDIT') THEN 'ACCOUNT_NOT_CREDIT'
+    WHEN EXISTS (SELECT 1 FROM checked WHERE closing_day IS NULL) THEN 'CLOSING_DAY_MISSING'
+    WHEN EXISTS (SELECT 1 FROM checked WHERE NOT COALESCE(valid_cycle_end, false)) THEN 'INVALID_CYCLE_END'
+    WHEN (SELECT COUNT(DISTINCT user_id) FROM checked) <> 1 THEN 'MIXED_USERS'
+    WHEN EXISTS (SELECT 1 FROM checked WHERE existing_source = 'manual') THEN 'MANUAL_CONFLICT'
+    ELSE NULL
+  END AS code
+), up AS (
+  INSERT INTO credit_card_statements
+    (id, user_id, account_id, cycle_end, amount_due, minimum_due, due_date,
+     statement_date, previous_balance, payments_credited, new_charges, note,
+     source, created_at, updated_at)
+  SELECT gen_random_uuid(), c.user_id, c.account_id, c.cycle_end, c.amount_due,
+         c.minimum_due, c.due_date, c.statement_date, c.previous_balance,
+         c.payments_credited, c.new_charges, c.note, 'skill', now(), now()
+    FROM checked c CROSS JOIN problem p
+   WHERE p.code IS NULL
+  ON CONFLICT (account_id, cycle_end) DO UPDATE SET
+    amount_due = EXCLUDED.amount_due,
+    minimum_due = EXCLUDED.minimum_due,
+    due_date = EXCLUDED.due_date,
+    statement_date = EXCLUDED.statement_date,
+    previous_balance = EXCLUDED.previous_balance,
+    payments_credited = EXCLUDED.payments_credited,
+    new_charges = EXCLUDED.new_charges,
+    note = EXCLUDED.note,
+    source = 'skill', updated_at = now()
+  RETURNING *
+)
+SELECT json_build_object(
+  'ok', p.code IS NULL,
+  'error_code', p.code,
+  'rows', COALESCE((SELECT json_agg(up ORDER BY account_id, cycle_end) FROM up), '[]'::json),
+  'rolled_back', {str(rollback).lower()}
+)
+FROM problem p;
+{"ROLLBACK" if rollback else "COMMIT"};
+"""
+
+
+def cmd_batch(args):
+    try:
+        if args.input == "-":
+            payload = json.load(sys.stdin)
+        else:
+            with open(args.input, encoding="utf-8") as source:
+                payload = json.load(source)
+        entries = validate_batch_payload(payload)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(json.dumps({"ok": False, "error_code": "INVALID_JSON", "message": str(exc)}))
+        raise SystemExit(2)
+    except BatchInputError as exc:
+        print(json.dumps({"ok": False, "error_code": exc.code, "message": str(exc)}))
+        raise SystemExit(2)
+
+    sql = batch_sql(entries, args.rollback)
+    if args.print_sql:
+        print(sql)
+        return
+    if args.db == PROD_DB:
+        verify_prod_db_name()
+    elif not args.rollback:
+        print(f"WARNING: writing to {args.db}; the app reads {PROD_DB}", file=sys.stderr)
+    if not table_exists(args.db):
+        print(json.dumps({"ok": False, "error_code": "STATEMENTS_TABLE_MISSING"}))
+        raise SystemExit(2)
+    result = psql_json(args.db, sql)
+    print(json.dumps(result, ensure_ascii=False, indent=1, default=str))
+    if not result or not result.get("ok"):
+        raise SystemExit(2)
+
+
+NOTIFICATION_FIELDS = {"notification_id", "user_id", "title", "body"}
+
+
+def validate_notification_payload(payload):
+    if not isinstance(payload, dict):
+        _batch_error("INVALID_PAYLOAD", "notification payload must be an object")
+    unknown = set(payload) - NOTIFICATION_FIELDS
+    if unknown:
+        _batch_error("UNKNOWN_FIELD", f"notification payload has unsupported fields: {', '.join(sorted(unknown))}")
+    missing = NOTIFICATION_FIELDS - set(payload)
+    if missing:
+        _batch_error("MISSING_FIELD", f"notification payload is missing: {', '.join(sorted(missing))}")
+    try:
+        notification_id = arg_uuid(str(payload["notification_id"]))
+        user_id = arg_uuid(str(payload["user_id"]))
+    except argparse.ArgumentTypeError as exc:
+        _batch_error("INVALID_FIELD", str(exc))
+    title = payload["title"]
+    body = payload["body"]
+    if not isinstance(title, str) or not title.strip() or len(title) > 255:
+        _batch_error("INVALID_FIELD", "title must be 1 to 255 characters")
+    if not isinstance(body, str) or not body.strip():
+        _batch_error("INVALID_FIELD", "body must be a non-empty string")
+    return {"notification_id": notification_id, "user_id": user_id,
+            "title": title, "body": body}
+
+
+def notification_sql(payload):
+    notification_id = payload["notification_id"]
+    user_id = payload["user_id"]
+    title = sql_lit(payload["title"])
+    body = sql_lit(payload["body"])
+    return f"""BEGIN;
+WITH inserted AS (
+  INSERT INTO notifications
+    (id, user_id, type, title, body, resource_type, resource_id, is_read, created_at)
+  VALUES
+    ('{notification_id}', '{user_id}', 'CREDIT_CARD_STATEMENT_IMPORTED',
+     {title}, {body}, 'notifications', NULL, false, now())
+  ON CONFLICT (id) DO NOTHING
+  RETURNING id, user_id, type, title, body, resource_type
+), current AS (
+  SELECT n.id, n.user_id, n.type, n.title, n.body, n.resource_type,
+         u.expo_push_token
+    FROM notifications n
+    LEFT JOIN users u ON u.id = n.user_id
+   WHERE n.id = '{notification_id}'
+), effective AS (
+  SELECT i.id, i.user_id, i.type, i.title, i.body, i.resource_type,
+         u.expo_push_token
+    FROM inserted i
+    LEFT JOIN users u ON u.id = i.user_id
+  UNION ALL
+  SELECT c.id, c.user_id, c.type, c.title, c.body, c.resource_type,
+         c.expo_push_token
+    FROM current c
+   WHERE NOT EXISTS (SELECT 1 FROM inserted)
+)
+SELECT json_build_object(
+  'ok', EXISTS (
+    SELECT 1 FROM effective
+     WHERE user_id = '{user_id}'
+       AND type = 'CREDIT_CARD_STATEMENT_IMPORTED'
+       AND title = {title} AND body = {body}
+       AND resource_type = 'notifications'
+  ),
+  'error_code', CASE
+    WHEN NOT EXISTS (SELECT 1 FROM effective) THEN 'NOTIFICATION_CREATE_FAILED'
+    WHEN EXISTS (
+      SELECT 1 FROM effective
+       WHERE user_id <> '{user_id}' OR type <> 'CREDIT_CARD_STATEMENT_IMPORTED'
+          OR title <> {title} OR body <> {body} OR resource_type <> 'notifications'
+    ) THEN 'NOTIFICATION_ID_CONFLICT'
+    ELSE NULL
+  END,
+  'notification_id', '{notification_id}',
+  'notification_created', EXISTS (SELECT 1 FROM inserted),
+  'push_token', (SELECT expo_push_token FROM effective)
+);
+COMMIT;
+"""
+
+
+def send_expo_push(token, title, body):
+    message = json.dumps([{
+        "to": token,
+        "title": title,
+        "body": body,
+        "data": {"resource_type": "notifications"},
+    }], ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        "https://exp.host/--/api/v2/push/send",
+        data=message,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        if response.status != 200:
+            raise RuntimeError(f"Expo push API returned {response.status}")
+
+
+def cmd_notify(args):
+    try:
+        if args.input == "-":
+            payload = json.load(sys.stdin)
+        else:
+            with open(args.input, encoding="utf-8") as source:
+                payload = json.load(source)
+        payload = validate_notification_payload(payload)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(json.dumps({"ok": False, "error_code": "INVALID_JSON", "message": str(exc)}))
+        raise SystemExit(2)
+    except BatchInputError as exc:
+        print(json.dumps({"ok": False, "error_code": exc.code, "message": str(exc)}))
+        raise SystemExit(2)
+
+    sql = notification_sql(payload)
+    if args.print_sql:
+        print(sql)
+        return
+    if args.db == PROD_DB:
+        verify_prod_db_name()
+    elif not args.rollback:
+        print(f"WARNING: writing to {args.db}; the app reads {PROD_DB}", file=sys.stderr)
+    if args.rollback:
+        sql = sql.rsplit("COMMIT;", 1)[0] + "ROLLBACK;\n"
+    result = psql_json(args.db, sql)
+    if not result or not result.get("ok"):
+        safe = result or {"ok": False, "error_code": "NOTIFICATION_CREATE_FAILED"}
+        safe.pop("push_token", None)
+        print(json.dumps(safe, ensure_ascii=False, indent=1, default=str))
+        raise SystemExit(2)
+
+    token = result.pop("push_token", None)
+    if args.rollback:
+        result["push_status"] = "skipped_rollback"
+    elif not token:
+        result["push_status"] = "not_configured"
+    else:
+        try:
+            send_expo_push(token, payload["title"], payload["body"])
+            result["push_status"] = "sent"
+        except Exception:
+            result["push_status"] = "failed"
+    print(json.dumps(result, ensure_ascii=False, indent=1, default=str))
 
 
 def upsert_sql(account_id: str, cycle_end: date, amount_due: Decimal, opt: dict, rollback: bool) -> str:
@@ -440,6 +751,20 @@ def main():
     m.add_argument("--total", type=arg_amount, required=True)
     m.add_argument("--part", type=arg_part, action="append", required=True)
     m.set_defaults(func=cmd_combined)
+
+    b = sub.add_parser("batch")
+    b.add_argument("--input", required=True, help="JSON payload path, or - for stdin")
+    b.add_argument("--db", default=PROD_DB)
+    b.add_argument("--rollback", action="store_true")
+    b.add_argument("--print-sql", action="store_true")
+    b.set_defaults(func=cmd_batch)
+
+    n = sub.add_parser("notify")
+    n.add_argument("--input", required=True, help="JSON payload path, or - for stdin")
+    n.add_argument("--db", default=PROD_DB)
+    n.add_argument("--rollback", action="store_true")
+    n.add_argument("--print-sql", action="store_true")
+    n.set_defaults(func=cmd_notify)
 
     t = sub.add_parser("self-test")
     t.set_defaults(func=cmd_self_test)

@@ -1,0 +1,116 @@
+{
+  "ctbc": {
+    "display_name": "中國信託",
+    "sender_addresses": ["ebill@estats.ctbcbank.com"],
+    "subject_patterns": ["^中國信託信用卡電子帳單 [0-9]{5}$"],
+    "password_strategy": "identity_full_upper",
+    "effective_from": null,
+    "account_hints": [
+      {"account_name": "中信英雄聯盟信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "中國信託Line Pay鼎極卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "中國信託Uniopen聯名卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "中華電信聯名卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+    ]
+  },
+  "mega": {
+    "display_name": "兆豐銀行",
+    "sender_addresses": ["billhunter@billhunter.megabank.com.tw"],
+    "subject_patterns": ["^兆豐銀行_信用卡對帳單[0-9]{3}年[0-9]{1,2}月[0-9]{1,2}日$"],
+    "password_strategy": "identity_full_upper",
+    "effective_from": null,
+    "account_hints": [
+      {"account_name": "兆豐悠遊聯名卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+    ]
+  },
+  "taishin": {
+    "display_name": "台新銀行",
+    "sender_addresses": ["webmaster@bhurecv.taishinbank.com.tw"],
+    "subject_patterns": ["^台新信用卡電子帳單 [0-9]{4}年[0-9]{1,2}月$"],
+    "password_strategy": "identity_suffix_2_birth_mmdd",
+    "effective_from": "2024-12",
+    "account_hints": [
+      {"account_name": "台新flygo信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "台新gogo信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+    ]
+  },
+  "cathay": {
+    "display_name": "國泰世華",
+    "sender_addresses": ["service@pxbillrc01.cathaybk.com.tw"],
+    "subject_patterns": ["^國泰世華銀行信用卡[0-9]{4}年[0-9]{1,2}月電子帳單$"],
+    "password_strategy": "identity_full_upper",
+    "effective_from": null,
+    "account_hints": [
+      {"account_name": "國泰cube信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "國泰台朔聯名卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+    ]
+  },
+  "fubon": {
+    "display_name": "台北富邦",
+    "sender_addresses": ["rs@cf.taipeifubon.com.tw"],
+    "subject_patterns": ["^台北富邦銀行[0-9]{4}年[0-9]{1,2}月信用卡帳單$"],
+    "password_strategy": "identity_full_upper",
+    "effective_from": null,
+    "account_hints": [
+      {"account_name": "富邦J Point卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+    ]
+  },
+  "dbs": {
+    "display_name": "星展銀行",
+    "sender_addresses": ["eservicetw@dbs.com"],
+    "subject_patterns": ["^星展銀行\\(台灣\\)信用卡電子對帳單-[0-9]{4}年[0-9]{2}月份$"],
+    "password_strategy": "identity_suffix_4_birth_mmdd",
+    "effective_from": null,
+    "account_hints": [
+      {"account_name": "星展Eco信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+    ]
+  },
+  "sinopac": {
+    "display_name": "永豐銀行",
+    "sender_addresses": ["ebillservice@newebill.banksinopac.com.tw"],
+    "subject_patterns": ["^永豐銀行信用卡[0-9]{4}年[0-9]{2}月份電子帳單通知$"],
+    "password_strategy": "identity_full_upper",
+    "effective_from": null,
+    "account_hints": [
+      {"account_name": "永豐Daway信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "永豐Sports信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "永豐大戶信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "永豐幣倍卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "永豐幣倍卡 （日圓）", "currency": "JPY", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "永豐現金回饋Green卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "永豐現金回饋JCB卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+    ]
+  },
+  "esun": {
+    "display_name": "玉山銀行",
+    "sender_addresses": ["estatement@esunbank.com"],
+    "subject_patterns": ["^玉山銀行[0-9]{4}年[0-9]{2}月信用卡電子帳單$"],
+    "password_strategy": "identity_full_upper",
+    "effective_from": null,
+    "account_hints": [
+      {"account_name": "玉山Unicard", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "玉山熊本熊卡 （台幣）", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "玉山熊本熊卡 （日幣）", "currency": "JPY", "card_last4": null, "card_name_aliases": []}
+    ]
+  },
+  "ubot": {
+    "display_name": "聯邦銀行",
+    "sender_addresses": ["estatement@ebillv2.card.ubot.com.tw"],
+    "subject_patterns": ["^聯邦銀行信用卡電子帳單\\([0-9]{4}年[0-9]{2}月\\)$"],
+    "password_strategy": "identity_full_upper",
+    "effective_from": null,
+    "account_hints": [
+      {"account_name": "聯邦 Line Bank 信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+    ]
+  },
+  "hncb": {
+    "display_name": "華南銀行",
+    "sender_addresses": ["service@ebmail.hncb.com.tw"],
+    "subject_patterns": ["^華南銀行[0-9]{3}年[0-9]{1,2}月信用卡電子帳單$"],
+    "password_strategy": "identity_full_upper",
+    "effective_from": null,
+    "account_hints": [
+      {"account_name": "華南SNY信用卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []},
+      {"account_name": "華南東奧卡", "currency": "TWD", "card_last4": null, "card_name_aliases": []}
+    ]
+  }
+}
