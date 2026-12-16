@@ -53,3 +53,6 @@ app/
 # Local scratch output (statements, snapshots) and tool state
 tmp/
 .superpowers/
+
+# Personal strings for scripts/check-public-safety.sh (holds real values)
+.public-safety-denylist

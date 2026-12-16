@@ -82,6 +82,17 @@ docker exec -it zenbill_api /app/manual_sync --days 30
 | 3 測試 | 撰寫並執行測試 | 測試失敗不得標記功能完成 |
 | 4 收尾 | 更新 TODO，同步文件 | 不可跳過 |
 
+## 公開 repo 的資料衛生
+
+root repo（`BIBIOTA/zenbill-index`）是 **public**，連同 git 歷史全世界可讀；而且必須維持 public，因為 APK Release 和 App 內更新都從這裡下載。`backend/`、`frontend/`、`app/` 是 private。
+
+- 寫進 root 的內容一律用**代稱與示意值**：密碼與金鑰寫 `<db-password>`、email 寫 `owner@example.com`、手機寫 `09xxxxxxxx`、卡號寫 `1234 5678 9012 0001`、伴侶叫「Momo」、prod 記錄 ID 寫 `<account-id>`、金額用等比例示意值（保留加減關係）。涵蓋範圍：帳密與 token、手機／條碼／email／身分證／生日、卡號與末四碼、IP 與主機名稱、真實金額／持股／帳本名稱、門市分店。
+- 用 prod 資料寫的報告（debug report、驗收紀錄）：root 放去識別化版本，開頭註明；含真實數字的完整版放 `backend/docs/plans/`。範例：`openspec/changes/debug-tpass-2-green-transport-column/`。
+- 截圖用假資料畫面。hook 不掃圖片，commit 前要親眼確認。
+- 帳單 PDF、網頁快照、Gmail metadata 等工作產物放 scratchpad 或 `tmp/`（已 ignore）。
+- pre-commit hook `scripts/check-public-safety.sh` 會擋下可疑字串（新 clone 先跑 `--install`）。個人字串清單在 `.public-safety-denylist`，內含真實值，已 gitignore。被擋時改成代稱；確定是誤判才放寬腳本裡的 `ALLOW`，並告知使用者。
+- 已經推上去的外洩：先換密碼（刪檔和改寫歷史都追不回已被讀走的值），再用 `git filter-repo` 改寫歷史。force push 加 `--no-verify`，避免 pre-push hook 觸發 prod 部署和 APK 發版。
+
 ## 已知坑點
 
 **直寫 transactions 必須同步 accounts.balance**
