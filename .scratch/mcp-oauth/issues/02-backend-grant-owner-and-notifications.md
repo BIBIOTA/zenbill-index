@@ -8,3 +8,5 @@
 - 「已授權的 agent」API：列出（含 `static`）和撤銷，只開放 user session，agent token 不能呼叫
 
 **Blocked by:** 01
+
+**Note（01 完成後）：** 通知接上 `OAuthService.WithNotifier(OAuthGrantNotifier)`：新 grant 和 refresh 重用導致撤銷時都會觸發。
