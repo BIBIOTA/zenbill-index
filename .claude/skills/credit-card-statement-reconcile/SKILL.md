@@ -90,7 +90,7 @@ docker exec zenbill_postgres psql -U zenbill -d zenbill_prod -c \
 | 帳單有、ZenBill 無 | **缺漏**（ZenBill 漏記） |
 | 兩邊都有、金額不符 | **金額錯誤**（列出兩邊數字） |
 | 兩邊都有、日期差 1~2 天 | 多半是交易日 vs 入帳日，視為相符（標註即可） |
-| ZenBill 有、帳單無 | 提醒使用者（可能是其他卡 / 重複記 / 退刷） |
+| ZenBill 有、帳單無 | 提醒使用者（可能是其他卡 / 重複記 / 退刷 / 全額點數折抵，例如台新 Pay+ 用台新 Point 付清，帳單不會出現） |
 
 比對用「金額 + 日期相近 + 商家相似」做模糊配對，不要只靠完全相等。輸出一份清單讓使用者一眼看出要補哪幾筆。
 
@@ -109,6 +109,7 @@ docker exec zenbill_postgres psql -U zenbill -d zenbill_prod -c \
 | 含 `Google Pay`，或商家名稱前綴 `G-` | Google Pay |
 | 含 `Garmin Pay` | Garmin Pay |
 | 含 `ＴＳ＊台新ＰＡＹ`（台新，全形，如 `全家－ＴＳ＊台新ＰＡＹ`） | 台新 Pay+ |
+| `台新電子支付TAIPEI`（台新；海外用台新 Pay+ 掃 PayPay 時，明細不印店名、只印這串） | 台新 Pay+（ZenBill 多半記成組合項目「台新 Pay+・PayPay」，視為相符，不用改） |
 | 商家名稱前綴 `S-`（永豐，如 `S- ＰＣＨＯＭＥ１`） | Samsung Pay |
 | 前綴 `MF-`（永豐） | **不是**行動支付，不處理 |
 | 前綴 `連加＊`（玉山、永豐等，如 `連加＊拉亞漢堡`、`連加＊ＬＩＮＥＰＡＹ＊…`） | LINE Pay |
