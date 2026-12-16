@@ -15,12 +15,15 @@
 - 架設：mcp-dev 容器（backend f-branch compose，綁 127.0.0.1:3030）；vite（本機跑，`--host 127.0.0.1`）代理 `/mcp`、`/.well-known/*`、`/oauth/*`、`/api`；`tailscale serve --https=8445` → vite。dev origin = `https://<dev-mcp-host>:8445`
 - frontend-dev 容器 build 失敗（pnpm install），所以 dev web 不走 Docker、改成本機跑 vite
 - curl smoke（DCR → authorize → consent 登入 → decision 只勾兩個 scope → token → `/mcp`）：
-  - [x] 1 授權流程（curl 走一次；Claude Code `/mcp` 待使用者）
+  - [x] 1 授權流程：curl 走一次；使用者在 Claude Code 跑 `/mcp` 登入成功，`list_accounts`、`list_shared_ledgers` 透過 OAuth 正常回應
   - [x] 2 取消勾選的 scope → `insufficient_scope: missing required scope: transaction:write`
   - [x] 3 撤銷後 `/mcp` 回 401
-  - [ ] 4 refresh 重用 → 整個 grant 撤銷並通知
-  - [ ] 5 audience 不符被拒
-  - [ ] 6 改刪人建的交易回 403（zbat_ 和 OAuth）
+  - [x] 4 refresh 重用：換新時拿到不同的 refresh token；舊的再拿來用回 `invalid_grant`，新的 access token 也跟著失效（401），並寫入 `AGENT_GRANT_REVOKED` 通知
+  - [x] 5 audience 不符：用外部 resource 去 authorize，回 `invalid_target` redirect；refresh 時帶外部 resource 回 400 `invalid_target`（API 層的 audience 檢查由 01 的單元測試涵蓋）
+  - [x] 6 改刪人建的交易：OAuth（Claude Code 的 `update_agent_expense`、`delete_agent_expense`）和臨時簽發的 `zbat_` 都回 403 並附可轉述的訊息；臨時的 `zbat_` 已撤銷
   - [x] 7 授權通知寫進 notifications（`AGENT_GRANT_CREATED`）；推播或 email 實際送達待確認
-  - [ ] 8 黑名單路由回 403
+  - [x] 8 黑名單路由：帶全 scope 的 OAuth token 打 `/einvoice/credentials`（GET／POST／DELETE）、刪除帳戶、建立帳本、`/agent-tokens`、`/oauth/authorize/decision`，全部回 403
   - [ ] App：模擬器上的已授權 agent 頁與 deep link
+
+- 驗收用的 grant（smoke-test、acceptance）都已撤銷；Claude Code 的 grant 保留
+- 待做：推播或 email 是否實際送達；App 在模擬器上的已授權 agent 頁與 deep link
