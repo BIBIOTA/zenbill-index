@@ -21,11 +21,20 @@
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
+# Worktrees share the main checkout's gitignored denylist.
+MAIN="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
 DENYLIST="${ROOT}/.public-safety-denylist"
+[[ -f "$DENYLIST" ]] || DENYLIST="${MAIN}/.public-safety-denylist"
 
 if [[ "${1:-}" == "--install" ]]; then
     hook="$(git rev-parse --git-common-dir)/hooks/pre-commit"
-    printf '#!/usr/bin/env bash\nexec "$(git rev-parse --show-toplevel)/scripts/check-public-safety.sh"\n' > "$hook"
+    # Branches made before the script existed fall back to the main checkout's copy.
+    cat > "$hook" <<'HOOK'
+#!/usr/bin/env bash
+script="$(git rev-parse --show-toplevel)/scripts/check-public-safety.sh"
+[[ -x "$script" ]] || script="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/check-public-safety.sh"
+exec "$script" "$@"
+HOOK
     chmod +x "$hook"
     echo "installed: $hook"
     [[ -f "$DENYLIST" ]] || echo "note: create $DENYLIST with your personal strings (see header)"
