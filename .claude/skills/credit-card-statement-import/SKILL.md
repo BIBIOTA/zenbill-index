@@ -137,7 +137,7 @@ python3 $S estimate --account-id <id> --cycle-end <cycle_end>
 /Users/yuki/openclaw/state/zenbill-credit-card-statement-import.json
 ```
 
-`banks.json` 只放銀行識別、精確寄件者、信用卡帳單主旨規則、帳戶名稱提示、密碼策略與生效月份，不放密碼或個資。`$U` 代表 `.claude/skills/credit-card-statement-import/scripts/unattended.py`，`$S` 同上。
+`banks.json` 只放銀行識別、精確寄件者、信用卡帳單主旨規則、帳戶名稱提示、密碼策略與生效月份，不放密碼或個資。卡號末四碼不進 repo：`banks.json` 的 `card_last4` 一律是 `null`，真實值放在 `~/.config/zenbill/card_last4.json`（`{"帳戶名稱": "末四碼"}`，可用 `ZENBILL_CARD_LAST4_PATH` 改路徑），`load_banks` 讀入時補上。新確認的末四碼寫進那個檔，不寫進 `banks.json`。`$U` 代表 `.claude/skills/credit-card-statement-import/scripts/unattended.py`，`$S` 同上。
 
 排程只支援單一持卡人，Keychain account `primary` 固定保存兩項：
 

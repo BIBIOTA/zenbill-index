@@ -18,6 +18,19 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(unattended)
 
 
+_NO_LAST4 = mock.patch.dict(
+    "os.environ", {"ZENBILL_CARD_LAST4_PATH": "/nonexistent/zenbill-card-last4.json"}
+)
+
+
+def setUpModule():
+    _NO_LAST4.start()
+
+
+def tearDownModule():
+    _NO_LAST4.stop()
+
+
 class SchedulingTest(unittest.TestCase):
     def test_month_window_crosses_year(self):
         self.assertEqual(
@@ -177,42 +190,60 @@ class BankConfigTest(unittest.TestCase):
                     self.assertNotIn(obsolete, bank)
                 self.assertTrue(bank["account_hints"])
 
-    def test_taishin_card_last4_hints_match_statement_sections(self):
-        hints = unattended.load_banks()["taishin"]["account_hints"]
-        by_account = {hint["account_name"]: hint["card_last4"] for hint in hints}
-        self.assertEqual(by_account["台新gogo信用卡"], "0101")
-        self.assertEqual(by_account["台新flygo信用卡"], "0102")
-
-    # Last-4 printed on 2026-11 (and earlier) statements, confirmed by the user.
-    # 玉山熊本熊 and 永豐幣倍 are one physical card split into two currency accounts.
-    CONFIRMED_CARD_LAST4 = {
-        "中國信託Uniopen聯名卡": "0201",
-        "中華電信聯名卡": "0202",
-        "台新flygo信用卡": "0102",
-        "台新gogo信用卡": "0101",
-        "國泰cube信用卡": "0301",
-        "永豐Sports信用卡": "0401",
-        "永豐幣倍卡": "0402",
-        "永豐幣倍卡 （日圓）": "0402",
-        "永豐大戶信用卡": "0403",
-        "永豐Daway信用卡": "0404",
-        "永豐現金回饋JCB卡": "0405",
-        "玉山Unicard": "0501",
-        "玉山熊本熊卡 （台幣）": "0502",
-        "玉山熊本熊卡 （日幣）": "0502",
-        "兆豐悠遊聯名卡": "0601",
-        "聯邦 Line Bank 信用卡": "0701",
-    }
-
-    def test_config_card_last4_are_exactly_the_confirmed_hints(self):
-        banks = unattended.load_banks()
-        filled = {
-            hint["account_name"]: hint["card_last4"]
+    @staticmethod
+    def _last4_by_account(banks):
+        return {
+            (hint["currency"], hint["account_name"]): hint["card_last4"]
             for bank in banks.values()
             for hint in bank["account_hints"]
-            if hint["card_last4"] is not None
         }
-        self.assertEqual(filled, self.CONFIRMED_CARD_LAST4)
+
+    def _write_last4(self, mapping):
+        handle = tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", suffix=".json", delete=False)
+        with handle:
+            json.dump(mapping, handle, ensure_ascii=False)
+        self.addCleanup(Path(handle.name).unlink)
+        return handle.name
+
+    def test_shipped_banks_json_keeps_card_last4_out_of_the_public_repo(self):
+        raw = json.loads((SKILL_DIR / "banks.json").read_text(encoding="utf-8"))
+        for bank_id, bank in raw.items():
+            for hint in bank["account_hints"]:
+                with self.subTest(bank=bank_id, account=hint["account_name"]):
+                    self.assertIsNone(hint["card_last4"])
+
+    def test_without_the_private_file_every_card_last4_is_null(self):
+        banks = unattended.load_banks()
+        self.assertEqual(set(self._last4_by_account(banks).values()), {None})
+
+    def test_private_file_fills_card_last4_by_account_name(self):
+        path = self._write_last4({"台新gogo信用卡": "0101", "永豐幣倍卡 （日圓）": "0402"})
+        by_account = self._last4_by_account(unattended.load_banks(last4_path=path))
+        self.assertEqual(by_account[("TWD", "台新gogo信用卡")], "0101")
+        self.assertEqual(by_account[("JPY", "永豐幣倍卡 （日圓）")], "0402")
+        self.assertIsNone(by_account[("TWD", "台新flygo信用卡")])
+
+    def test_private_file_path_comes_from_the_environment(self):
+        path = self._write_last4({"台新flygo信用卡": "0102"})
+        with mock.patch.dict("os.environ", {"ZENBILL_CARD_LAST4_PATH": path}):
+            by_account = self._last4_by_account(unattended.load_banks())
+        self.assertEqual(by_account[("TWD", "台新flygo信用卡")], "0102")
+
+    def test_private_file_rejects_unknown_accounts_and_bad_values(self):
+        for mapping in ({"不存在的卡": "0101"}, {"台新gogo信用卡": "101"}, ["0101"]):
+            with self.subTest(mapping=mapping):
+                with self.assertRaises(unattended.UnattendedError) as raised:
+                    unattended.load_banks(last4_path=self._write_last4(mapping))
+                self.assertEqual(raised.exception.code, "BANK_CONFIG_INVALID")
+
+    def test_banks_json_with_a_card_last4_is_rejected(self):
+        raw = json.loads((SKILL_DIR / "banks.json").read_text(encoding="utf-8"))
+        raw["taishin"]["account_hints"][0]["card_last4"] = "0101"
+        path = self._write_last4(raw)
+        with self.assertRaises(unattended.UnattendedError) as raised:
+            unattended.load_banks(path=path)
+        self.assertEqual(raised.exception.code, "BANK_CONFIG_INVALID")
 
     def test_every_card_last4_hint_maps_exactly_one_active_account(self):
         from account_mapping import map_candidate

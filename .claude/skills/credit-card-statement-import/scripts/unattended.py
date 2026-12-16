@@ -27,6 +27,10 @@ from taishin_subtotals import TaishinSubtotalError, parse_card_subtotals
 STATE_VERSION = 1
 SKILL_DIR = Path(__file__).resolve().parents[1]
 BANKS_PATH = SKILL_DIR / "banks.json"
+# Real card last-4 values stay out of the public repo: banks.json ships every
+# card_last4 as null and this private file fills them in by account name.
+CARD_LAST4_PATH = Path("~/.config/zenbill/card_last4.json")
+CARD_LAST4_ENV = "ZENBILL_CARD_LAST4_PATH"
 TERMINAL_STATUSES = {"manual_conflict", "permanent_error"}
 # Legacy v1 keys used Gmail attachmentId, which Gmail rotates on every API call.
 # When a part-keyed record is missing, inherit the strongest legacy outcome for
@@ -295,7 +299,12 @@ def notification_summary(entries):
     return "；".join(lines)
 
 
-def load_banks(path=BANKS_PATH):
+def card_last4_path():
+    override = os.environ.get(CARD_LAST4_ENV)
+    return Path(override or CARD_LAST4_PATH).expanduser()
+
+
+def load_banks(path=BANKS_PATH, last4_path=None):
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -303,7 +312,45 @@ def load_banks(path=BANKS_PATH):
     if not isinstance(data, dict) or not data:
         raise UnattendedError("BANK_CONFIG_INVALID", "bank config must be a non-empty object")
     validate_bank_config(data)
+    if any(isinstance(bank, dict) and any(
+            isinstance(hint, dict) and hint.get("card_last4") is not None
+            for hint in bank.get("account_hints", [])) for bank in data.values()):
+        raise UnattendedError(
+            "BANK_CONFIG_INVALID",
+            "card_last4 must be null in banks.json; real values go in the private card_last4 file",
+        )
+    apply_card_last4(data, card_last4_path() if last4_path is None else Path(last4_path))
+    validate_bank_config(data)
     return data
+
+
+def apply_card_last4(banks, path):
+    """Fill card_last4 from the private {account_name: last4} file, if present.
+
+    Without the file every card_last4 stays null, so statements identified only
+    by last-4 quarantine as ACCOUNT_MAPPING_MISSING instead of guessing.
+    """
+    if not path.exists():
+        return
+    try:
+        mapping = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise UnattendedError("BANK_CONFIG_INVALID", f"cannot read card_last4 file: {exc}")
+    if not isinstance(mapping, dict):
+        raise UnattendedError("BANK_CONFIG_INVALID", "card_last4 file must be an object")
+    hints_by_name = {}
+    for bank in banks.values():
+        for hint in bank["account_hints"]:
+            hints_by_name.setdefault(hint["account_name"], []).append(hint)
+    for account_name, last4 in mapping.items():
+        if account_name not in hints_by_name:
+            raise UnattendedError(
+                "BANK_CONFIG_INVALID", "card_last4 file names an unknown account"
+            )
+        if not isinstance(last4, str) or not re.fullmatch(r"[0-9]{4}", last4):
+            raise UnattendedError("BANK_CONFIG_INVALID", "card_last4 file has an invalid value")
+        for hint in hints_by_name[account_name]:
+            hint["card_last4"] = last4
 
 
 def validate_bank_config(banks):
