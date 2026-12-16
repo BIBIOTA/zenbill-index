@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "bin": {
-    "zenbill-mcp": "./dist/index.js"
+    "zenbill-mcp": "./dist/index.js",
+    "zenbill-mcp-http": "./dist/serve-http.js"
   },
   "main": "./dist/index.js",
   "files": [
@@ -14,7 +15,8 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "start": "node dist/index.js",
-    "test": "tsc --outDir .test-build && node --test test/*.test.mjs"
+    "test": "tsc --outDir .test-build && node --test test/*.test.mjs",
+    "start:http": "node dist/serve-http.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

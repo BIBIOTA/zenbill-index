@@ -1,4 +1,5 @@
 import type { TransactionBenefit } from './rewardPlan.ts'
+import type { AgentTokenKind } from '../utils/agentScopes.ts'
 
 // === Auth ===
 export interface User {
@@ -139,6 +140,8 @@ export interface Transaction {
   created_by_actor?: string
   /** Who last edited this row: 'user' or 'agent'; '' when never edited. */
   updated_by_actor?: string
+  /** 建立這筆的 agent grant 與其擁有者；人記的、或早於這個欄位的列是 null／不帶。個人交易的 `owner_nickname` 一律 null。 */
+  created_by_agent?: CreatedByAgent | null
   running_balance?: number
   settled_at?: string | null
   created_at: string
@@ -632,6 +635,8 @@ export interface SharedExpense {
   deleted_by_actor?: string
   /** Who last edited this row: 'user' or 'agent'; '' when never edited. Absent on responses predating editing. */
   updated_by_actor?: string
+  /** 建立這筆的 agent grant 與其擁有者（「Momo 的 agent」）；人記的、或早於這個欄位的列是 null／不帶。 */
+  created_by_agent?: CreatedByAgent | null
   /** The personal transaction recorded in the payment account, when one was chosen. */
   expense_transaction_id?: string | null
   /** Whether that linked personal transaction was imported from an invoice (its amount is then locked). */
@@ -752,7 +757,7 @@ export interface InviteInfo {
 }
 
 // === Notifications ===
-export type NotificationType = 'SHARED_EXPENSE_CREATED' | 'SHARED_EXPENSE_UPDATED' | 'SHARED_EXPENSE_DELETED' | 'SETTLEMENT_CREATED' | 'APP_UPDATE' | 'CREDIT_CARD_STATEMENT_IMPORTED'
+export type NotificationType = 'SHARED_EXPENSE_CREATED' | 'SHARED_EXPENSE_UPDATED' | 'SHARED_EXPENSE_DELETED' | 'SETTLEMENT_CREATED' | 'APP_UPDATE' | 'CREDIT_CARD_STATEMENT_IMPORTED' | 'AGENT_GRANT_CREATED' | 'AGENT_GRANT_REVOKED' | 'SHARED_LEDGER_AGENT_GRANTED'
 
 export interface Notification {
   id: string
@@ -915,3 +920,32 @@ export interface AppRelease {
 }
 
 export * from './rewardPlan.ts'
+
+// === Agent tokens（設定 › 已授權的 agent）與 agent 署名 ===
+
+/** 建立這筆的 agent grant（`token_id`）與其擁有者；交易與共同支出回應的 `created_by_agent`。 */
+export interface CreatedByAgent {
+  token_id: string
+  owner_user_id: string
+  /** 擁有者暱稱；個人交易一律 null。 */
+  owner_nickname: string | null
+}
+
+/**
+ * `GET /agent-tokens` 的一列：手動簽發（`static`，`zbat_`）與 OAuth 授權都列出，新建立的在前，
+ * 含 30 天內撤銷的。`DELETE /agent-tokens/:id` 回同一形狀，但 `client_name` 一律 null（撤銷後請重抓清單）。
+ */
+export interface AgentToken {
+  id: string
+  name: string
+  kind: AgentTokenKind
+  scopes: string[]
+  /** OAuth client 名稱；手動簽發是 null。 */
+  client_name: string | null
+  /** OAuth redirect URI 的網域；手動簽發是 null。 */
+  redirect_host: string | null
+  created_at: string
+  last_used_at: string | null
+  expires_at: string | null
+  revoked_at: string | null
+}
