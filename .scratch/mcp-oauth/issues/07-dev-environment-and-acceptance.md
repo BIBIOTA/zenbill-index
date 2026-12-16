@@ -27,3 +27,5 @@
 
 - 驗收用的 grant（smoke-test、acceptance）都已撤銷；Claude Code 的 grant 保留
 - 待做：推播或 email 是否實際送達；App 在模擬器上的已授權 agent 頁與 deep link
+- [x] App（Pixel_7 模擬器，debug 殼 + feature 分支的 Metro）：`zenbill://settings/agents` 直接開到已授權 agent 頁；清單顯示 OAuth 和手動簽發兩種，scope 是白話標籤，已撤銷的灰掉並顯示撤銷時間；三種新通知文案正確，點「已撤銷 agent 授權」會跳到已授權 agent 頁
+- 沒測：真的推播送達（dev 模擬器沒有 Expo push token）、App 上的撤銷按鈕（不想撤掉使用者真實的 token；撤銷已在 API 和 web 測過）、agent 標記的實機畫面（要在共同帳本寫入再刪除，會連動 Google Sheet；由單元測試涵蓋）
