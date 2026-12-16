@@ -6,6 +6,7 @@
 #
 #   ./scripts/check-public-safety.sh            # check staged changes (pre-commit)
 #   ./scripts/check-public-safety.sh --all      # check every tracked file
+#   ./scripts/check-public-safety.sh --stdin    # check text on stdin (e.g. release notes)
 #   ./scripts/check-public-safety.sh --install  # install as .git/hooks/pre-commit
 #
 # Two layers of patterns:
@@ -46,9 +47,17 @@ GENERIC='-----BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|sk
 ALLOW='09xxxxxxxx|0912345678|A12345678[89]|@[a-z0-9.]*\b(ctbcbank|megabank|taishinbank|cathaybk|taipeifubon|dbs|banksinopac|esunbank|ubot|hncb)\.com(\.tw)?\b|\b(1234|0000|0123)[ -]?[0-9]{4}[ -]?[0-9]{4}[ -]?[0-9]{4}\b|@(example\.(com|org)|anthropic\.com|zenbill\.(dev|local)|mail\.bibiota\.com|yourdomain\.com|email\.com|users\.noreply\.github\.com|[a-z.]*\.gov\.tw)\b|你的email@|(PASSWORD|SECRET|TOKEN|API_KEY)[A-Z_]*[=:][ "'"'"']*(<|\$|REDACTED|your|changeme|xxx|test|dummy|example)'
 EXCLUDE='(^|/)pnpm-lock\.yaml$|\.(png|jpe?g|gif|webp|pdf|ico|apk|aab|keystore|jar|zip)$|^scripts/check-public-safety\.sh$'
 
+# --stdin: read the text once; added_lines runs once per pattern layer.
+STDIN_TEXT=""
+if [[ "${1:-}" == "--stdin" ]]; then
+    STDIN_TEXT="$(cat)"
+fi
+
 # Emit "path:line" records of added content.
 added_lines() {
-    if [[ "${1:-}" == "--all" ]]; then
+    if [[ "${1:-}" == "--stdin" ]]; then
+        printf '%s\n' "$STDIN_TEXT" | awk '{ print "stdin:" NR ": " $0 }'
+    elif [[ "${1:-}" == "--all" ]]; then
         git ls-files -z | while IFS= read -r -d '' f; do
             [[ "$f" =~ $EXCLUDE ]] && continue
             [[ -f "$f" ]] && grep -IHn '' -- "$f" 2>/dev/null || true

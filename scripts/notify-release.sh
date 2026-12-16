@@ -32,6 +32,8 @@ log() {
 source "${SCRIPT_DIR}/lib/app-content-hash.sh"
 # shellcheck source=lib/release-webhook.sh
 source "${SCRIPT_DIR}/lib/release-webhook.sh"
+# shellcheck source=lib/app-version.sh
+source "${SCRIPT_DIR}/lib/app-version.sh"
 
 TAG="${1:-}"
 if [[ ! "${TAG}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
@@ -42,7 +44,10 @@ V_MAJOR=$((10#${BASH_REMATCH[1]}))
 V_MINOR=$((10#${BASH_REMATCH[2]}))
 V_PATCH=$((10#${BASH_REMATCH[3]}))
 VERSION="${V_MAJOR}.${V_MINOR}.${V_PATCH}"
-VERSION_CODE=$(( V_MAJOR * 10000 + V_MINOR * 100 + V_PATCH ))
+if ! VERSION_CODE="$(app_version_code "${V_MAJOR}" "${V_MINOR}" "${V_PATCH}")"; then
+    log "ERROR: no valid versionCode for ${VERSION}."
+    exit 1
+fi
 APK_NAME="zenbill-v${VERSION}.apk"
 APK_URL="https://github.com/${REPO}/releases/download/${TAG}/${APK_NAME}"
 

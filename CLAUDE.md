@@ -82,6 +82,22 @@ docker exec -it zenbill_api /app/manual_sync --days 30
 | 3 測試 | 撰寫並執行測試 | 測試失敗不得標記功能完成 |
 | 4 收尾 | 更新 TODO，同步文件 | 不可跳過 |
 
+## App 版號規則
+
+push master 後，`scripts/build-apk.sh` 會自動決定版號，**不要手動打 tag**。版號由上一版之後進到 App 的 commit 決定（`app/` repo 加上 root 的 `packages/shared`），所以 commit 類型必須寫對：
+
+| commit | 升級 | 例子 |
+|--------|------|------|
+| `feat(x)!:` 或內文有 `BREAKING CHANGE:` | 大版號 | 1.4.2 → 2.0.0 |
+| 任何一筆 `feat:` | 中版號，小版號歸零 | 1.4.2 → 1.5.0 |
+| 只有 `fix`／`refactor`／`chore`／`test`… | 小版號 | 1.4.2 → 1.4.3 |
+
+- **使用者看得到的新功能**才用 `feat`；修 bug、調文案、內部重構都不是 `feat`。
+- **`!` 只用在舊版 App 會壞掉的改動**：API 不相容、要求重新登入、本機資料要搬移、大改版。標了就要在 commit 內文說明為什麼。
+- commit 標題會直接成為 GitHub Release 的「新功能／修正」清單（該 repo 是 **public**），所以要寫成使用者看得懂的一句話，不能有真實金額、卡號、人名。若沒通過 public-safety 檢查，會改用通用的說明文字。
+- 自動判斷不對時，push 時指定：`ZENBILL_RELEASE_BUMP=minor git push github master`（`major|minor|patch`）。
+- versionCode = `大版×1,000,000 + 中版×1,000 + 小版`；1.0.x 舊線（到 v1.0.83）沿用舊算法並凍結，下一版從 1.1.0 起。規則實作在 `scripts/lib/app-version.sh`，改了要跑 `scripts/lib/app-version.test.sh`。
+
 ## 公開 repo 的資料衛生
 
 root repo（`BIBIOTA/zenbill-index`）是 **public**，連同 git 歷史全世界可讀；而且必須維持 public，因為 APK Release 和 App 內更新都從這裡下載。`backend/`、`frontend/`、`app/` 是 private。
