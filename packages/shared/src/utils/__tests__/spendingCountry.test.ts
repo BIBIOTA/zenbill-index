@@ -63,7 +63,7 @@ describe('cardBaseName', () => {
     expect(cardBaseName('熊本熊卡 新台幣')).toBe('熊本熊卡')
   })
   it('keeps non-currency brackets and names', () => {
-    expect(cardBaseName('幣倍卡（3703）')).toBe('幣倍卡（3703）')
+    expect(cardBaseName('幣倍卡（0402）')).toBe('幣倍卡（0402）')
     expect(cardBaseName('ANA 卡')).toBe('ANA 卡')
     expect(cardBaseName(' CUBE 卡 ')).toBe('CUBE 卡')
   })
@@ -76,7 +76,7 @@ describe('cardNameKey', () => {
     expect(cardNameKey('玉山熊本熊卡 （台幣）')).toBe('玉山熊本熊卡')
     expect(cardNameKey('熊本熊卡 新台幣')).toBe('熊本熊卡')
     expect(cardNameKey('cube 卡')).toBe('CUBE卡')
-    expect(cardNameKey('幣倍卡（3703）')).toBe('幣倍卡（3703）')
+    expect(cardNameKey('幣倍卡（0402）')).toBe('幣倍卡（0402）')
   })
 })
 

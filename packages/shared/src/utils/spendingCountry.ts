@@ -80,7 +80,7 @@ const SEPARATORS = /[\s\-_/·・|]+/g
 
 /**
  * 顯示用卡名：去掉結尾的幣別括號或幣別字樣。
- * 「玉山熊本熊卡 （台幣）」「熊本熊卡 日幣」「熊本熊卡 JPY」→ 卡名；「幣倍卡（3703）」保留（末四碼是不同的卡）。
+ * 「玉山熊本熊卡 （台幣）」「熊本熊卡 日幣」「熊本熊卡 JPY」→ 卡名；「幣倍卡（0402）」保留（末四碼是不同的卡）。
  */
 export function cardBaseName(name: string): string {
   let s = name.trim()
