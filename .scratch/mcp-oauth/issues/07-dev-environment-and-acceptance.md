@@ -1,0 +1,10 @@
+# 07 — dev 環境與驗收
+
+**Lane:** infra　**Phase:** 1
+
+**What to build:**
+- 在 `docker-compose.dev.yml` 加入 mcp-dev 容器，port 綁 127.0.0.1
+- 用 `tailscale serve` 開一個 https port；dev 的 AS issuer 和 resource 設成 `<dev-mcp-host>`
+- 用 Claude Code 跑完 spec「驗收清單」第 1–8 項，結果記在本檔
+
+**Blocked by:** 01、02、04、06
