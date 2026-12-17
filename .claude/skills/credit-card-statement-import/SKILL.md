@@ -183,7 +183,9 @@ python3 $U extract-text --bank "$BANK_ID" --statement-month "$YYYY_MM" --input "
 - `PDF_PASSWORD_REJECTED`：`retryable_error`，可能是銀行改規則；不要猜密碼。
 - `IDENTITY_INVALID_FORMAT`、`BIRTH_DATE_INVALID_FORMAT`、`PASSWORD_RULE_UNSUPPORTED`：停止並要求人工修正。
 
-欄位抽取沿用 Step 3，但 unattended 模式多一條硬規則：`amount_due`、`statement_date`、幣別、卡片歸屬或欄位出處有任何歧義，標成 `permanent_error` 並停止，不自行推算。帳戶必須以卡號末碼／卡名／幣別唯一對應；零個或多個候選都停止。
+欄位抽取沿用 Step 3，但 unattended 模式多一條硬規則：`amount_due`、`statement_date`、幣別、卡片歸屬或欄位出處有任何歧義，標成 `permanent_error` 並停止，不自行推算。
+
+帳戶對應的依據是 `python3 $U account-hints --bank "$BANK_ID"` 的輸出：它是 `banks.json` 的帳戶提示，已補上私有檔的 `card_last4`（`banks.json` 本身的末四碼全是 `null`）。帳單上每張卡依序比對末四碼、卡名別名、幣別，得到唯一一個提示，再用提示的 `account_name`＋幣別在 `list_accounts` 的 `CREDIT` 帳戶中找到唯一一列；任一步零個或多個候選，標 `permanent_error`／`CARD_MAPPING_AMBIGUOUS` 並停止。
 
 ### 3. 帳期與整合帳單安全檢查
 

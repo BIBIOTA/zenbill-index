@@ -225,6 +225,25 @@ class BankConfigTest(unittest.TestCase):
         self.assertEqual(by_account[("JPY", "永豐幣倍卡 （日圓）")], "0402")
         self.assertIsNone(by_account[("TWD", "台新flygo信用卡")])
 
+    def test_account_hints_cli_prints_hints_with_private_last4(self):
+        # The unattended agent maps cards from this output; reading banks.json
+        # directly would show every card_last4 as null.
+        path = self._write_last4({"台新gogo信用卡": "0101"})
+        output = io.StringIO()
+        with mock.patch.dict("os.environ", {"ZENBILL_CARD_LAST4_PATH": path}), \
+                mock.patch("sys.argv", ["unattended.py", "account-hints", "--bank", "taishin"]), \
+                redirect_stdout(output):
+            unattended.main()
+        hints = {hint["account_name"]: hint for hint in json.loads(output.getvalue())["account_hints"]}
+        self.assertEqual(hints["台新gogo信用卡"]["card_last4"], "0101")
+        self.assertIsNone(hints["台新flygo信用卡"]["card_last4"])
+
+    def test_account_hints_cli_rejects_unknown_bank(self):
+        with mock.patch("sys.argv", ["unattended.py", "account-hints", "--bank", "nope"]), \
+                redirect_stdout(io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+            with self.assertRaises(SystemExit):
+                unattended.main()
+
     def test_private_file_path_comes_from_the_environment(self):
         path = self._write_last4({"台新flygo信用卡": "0102"})
         with mock.patch.dict("os.environ", {"ZENBILL_CARD_LAST4_PATH": path}):
@@ -821,9 +840,13 @@ class SkillContractTest(unittest.TestCase):
         required = [
             "## Unattended Workflow",
             "/Users/yuki/openclaw/state/zenbill-credit-card-statement-import.json",
-            "source=manual",
+            "MANUAL_CONFLICT",
+            "排程**不帶** `confirm`",
             "batch --input",
-            "先標記 `imported`，再通知",
+            "save_statements",
+            "idempotency_key",
+            "MCP_UNAVAILABLE",
+            "account-hints --bank",
             "qpdf --password-file=-",
             "PDFKit fallback",
             "互動式 Workflow",

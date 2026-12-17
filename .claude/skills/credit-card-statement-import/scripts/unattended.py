@@ -701,6 +701,14 @@ def cmd_match_bank(args):
     print(json.dumps({"bank": match_bank(args.sender, args.subject)}))
 
 
+def cmd_account_hints(args):
+    banks = load_banks()
+    if args.bank not in banks:
+        raise UnattendedError("BANK_UNKNOWN", f"no bank config for {args.bank}")
+    print(json.dumps({"bank": args.bank, "account_hints": banks[args.bank]["account_hints"]},
+                     ensure_ascii=False))
+
+
 def cmd_state_action(args):
     key = attachment_key(args.message_id, args.part_id)
     record = lookup_record(ensure_state(args.state_file), args.message_id, args.part_id)
@@ -754,6 +762,10 @@ def main():
     bank_match.add_argument("--sender", required=True)
     bank_match.add_argument("--subject", required=True)
     bank_match.set_defaults(func=cmd_match_bank)
+
+    hints = sub.add_parser("account-hints")
+    hints.add_argument("--bank", required=True, help="bank id from match-bank")
+    hints.set_defaults(func=cmd_account_hints)
 
     for name, handler in (("state-action", cmd_state_action), ("state-mark", cmd_state_mark)):
         state = sub.add_parser(name)
