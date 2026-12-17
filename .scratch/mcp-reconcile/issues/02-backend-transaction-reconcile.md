@@ -13,4 +13,8 @@
 
 **Blocked by:** 01
 
-**Status:** todo
+**Status:** done（backend e8a3b20；容器內 `./internal/...` 全綠；repository 100 PASS 0 SKIP；lint 0）
+- `ScopePolicy` 值改成 `AnyOf`，錯誤訊息列出替代 scope；權限以 `usecase.Caller{Actor, CanReconcile}` 傳進 usecase
+- reconcile 是 transaction 寫入的超集（可新增 EXPENSE、改刪 agent 建的列）；`similar`、`categories` 仍需 write
+- 額外的 403：INCOME 移到非信用卡帳戶、reconcile 下新增 TRANSFER；改分類要是本人的
+- 刪人建交易仍 403，掛點在 `DeleteAs` 的 `TODO(mcp-reconcile issue 03)`

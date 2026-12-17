@@ -12,4 +12,8 @@
 
 **Blocked by:** 01、02、03、04
 
-**Status:** todo
+**Status:** done（root 01b4fe8；mcp 81 PASS、typecheck／build OK）
+- 新增 `mark_reward_plan`（原本沒有標記工具）；`update_transaction` 加 `benefit_id`；只要回傳的交易仍標延到下期就提醒
+- `formatTransaction` 的「by person — read-only」改成「by person」
+- 「淨支出 = EXPENSE − INCOME」是 MCP 端自算，未驗證是否等於 App 本期支出，dev 驗收第 2 項要確認
+- contract 缺口：batch-defer 不回略過的 id；DELETE 帳單分不出「刪了／本來沒有」；PUT 交易回應沒有 `shared_expense`／`has_invoice`；`cycle_end` 列表的商家／分類名稱靠另外查（缺 scope 顯示 UUID）

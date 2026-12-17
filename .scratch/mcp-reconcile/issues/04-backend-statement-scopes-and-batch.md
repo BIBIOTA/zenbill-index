@@ -17,4 +17,7 @@
 
 **Blocked by:** 03
 
-**Status:** todo
+**Status:** done（backend 30d2a3c；容器內 `./internal/...` 全綠；repository 103 PASS 0 SKIP；lint 0）
+- migration `20261217_add_credit_card_statement_agent.sql` 已套到 zenbill_dev；prod 由 `cmd/migrate`（AutoMigrate + `AgentAttributionForeignKeysSQL`）處理，上線時要確認
+- `statement:write` 也能讀（AnyOf）；batch 上限 50 列；`dry_run`、`confirm`、`idempotency_key`（通知 id 由 user+key 衍生、`ON CONFLICT DO NOTHING`）
+- 沒有先寫失敗測試；沒在 dev API 實打 batch（登入需要帳號 email，被隱私外掛擋下），留給驗收；Swagger JSON 未重新產生

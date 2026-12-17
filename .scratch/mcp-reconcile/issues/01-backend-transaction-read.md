@@ -11,4 +11,8 @@
 
 **Blocked by:** mcp-oauth 08（prod 上線）
 
-**Status:** todo
+**Status:** done（backend a30ef04；容器內 `./internal/...` 1859 PASS；repository 155 PASS 0 SKIP；lint --new-from-rev 無新問題）
+- `GET /transactions?account_id=&cycle_end=` 走 `ListAccountCycle`（本期＋上期延入、排除延到下期）；`cycle_end` 不可搭 `search`／`category_id`／日期參數
+- 每筆新增 `has_invoice`（`*bool`，transaction API 一定有）、`shared_expense`（`{ledger_id, ledger_name, expense_id}`）；繳款轉入本來就會列出
+- 日期區間必須 `start_date`、`end_date` 都給（只給一個會被忽略，既有行為），MCP 端強制
+- 本機 `internal/delivery/http` 測試因 Homebrew opencv 連到被升級掉的 abseil 而 dyld abort，改在 `zenbill_api_dev` 容器內跑

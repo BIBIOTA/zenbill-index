@@ -11,4 +11,6 @@
 
 **Blocked by:** —（可與 01 並行）
 
-**Status:** todo
+**Status:** done（root 01b0adf；shared 735 PASS、tsc clean）
+- 匯出：`elevated` 欄位、`isAgentScopePreselected(scope, requested)`、`formatStatementSourceBadge`、`AGENT_MODIFIED_LABEL`、`isAgentModifiedUserRecord`；`CreditCardStatementSource` 加 `agent`
+- Web 的 `agentTagLabel` 既有「Agent 編輯」改成「agent 修改」；App 的 `app/lib/agentBadge.ts` 要改用 `AGENT_MODIFIED_LABEL`

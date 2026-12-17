@@ -10,4 +10,6 @@
 
 **Blocked by:** 05
 
-**Status:** todo
+**Status:** done（app 00ee512；126 PASS；tsc 前後都是 123 個錯誤（基準）；`expo export` android OK）
+- 「🤖 agent 修改」改用 shared 判斷；帳單「銀行應繳」顯示「🤖 agent」；已授權的 agent 清單高權限 scope 加「⚠️」與琥珀色
+- 交易列表／詳細既有 `AgentBadge withEdits` 已涵蓋

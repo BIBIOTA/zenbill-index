@@ -13,4 +13,8 @@
 
 **Blocked by:** 02
 
-**Status:** todo
+**Status:** done（backend 90eee30；容器內 `./internal/...` 全綠；repository 101 PASS 0 SKIP；lint 0）
+- 可重用：`usecase/confirmation.go`（`Impact`、`ImpactSet.Hash()/Require(confirm)`、`ConfirmationRequiredError`）、`delivery/http/confirmation.go`（`respondConfirmationRequired`）；hash 在 DB transaction 內重算
+- **與 spec 不同**：刪交易後發票維持原狀態（`PROCESSED`），不會回到待處理；影響訊息照實寫。spec「發票變回未記帳」的說法不正確
+- 已結清的共同支出會連同結清時記的那筆個人交易一起刪（既有 `removeSharedExpense`），影響清單有列出
+- `transactions` 沒有 `updated_at`，hash 綁 id、類型、金額、帳戶、對方帳戶、發票、日期
