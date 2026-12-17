@@ -804,6 +804,36 @@ class ExtractionTest(unittest.TestCase):
         self.assertEqual(output.getvalue(), "statement text")
         extract.assert_called_once_with(Path("statement.pdf"), "taishin", "2026-10")
 
+    def test_ctbc_subtotals_cli_emits_verified_parts(self):
+        text = (
+            "115/11/30     115/11/30            範例電信                    650                0001\n"
+            "115/11/06     115/11/09            範例百貨 S                  270                0002                 TW\n"
+        )
+        output = io.StringIO()
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as source:
+            source.write(text)
+            source.flush()
+            argv = ["unattended.py", "ctbc-subtotals", "--input", source.name, "--total", "920"]
+            with mock.patch("sys.argv", argv), redirect_stdout(output):
+                unattended.main()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["parts"], [
+            {"card_last4": "0001", "amount_due": "650"},
+            {"card_last4": "0002", "amount_due": "270"},
+        ])
+
+    def test_ctbc_subtotals_cli_mismatch_is_a_safe_error(self):
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as source:
+            source.write("115/11/30     115/11/30            範例電信     650                0001\n"
+                         "115/11/06     115/11/09            範例 S       270                0002\n")
+            source.flush()
+            argv = ["unattended.py", "ctbc-subtotals", "--input", source.name, "--total", "1000"]
+            errors = io.StringIO()
+            with mock.patch("sys.argv", argv), redirect_stdout(io.StringIO()), mock.patch("sys.stderr", errors):
+                with self.assertRaises(SystemExit):
+                    unattended.main()
+        self.assertEqual(json.loads(errors.getvalue())["error_code"], "COMBINED_SUBTOTAL_MISMATCH")
+
     def test_taishin_subtotals_cli_emits_verified_parts(self):
         text = """
                     Richart卡 (卡號末四碼:0101)
@@ -847,6 +877,8 @@ class SkillContractTest(unittest.TestCase):
             "idempotency_key",
             "MCP_UNAVAILABLE",
             "account-hints --bank",
+            "ACCOUNT_MAPPING_INVALID",
+            "完全相同的參數",
             "qpdf --password-file=-",
             "PDFKit fallback",
             "互動式 Workflow",
@@ -869,6 +901,7 @@ class SkillContractTest(unittest.TestCase):
             "CTBC_OCR_FAILED",
             "一般文字層仍是主要來源",
             "taishin-subtotals",
+            "ctbc-subtotals --input",
             "--part-id \"$PART_ID\"",
             "不得用 `attachmentId` 當識別",
         ]

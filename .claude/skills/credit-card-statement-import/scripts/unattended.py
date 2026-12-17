@@ -22,6 +22,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from ctbc_subtotals import CtbcSubtotalError
+from ctbc_subtotals import parse_card_subtotals as parse_ctbc_subtotals
 from taishin_subtotals import TaishinSubtotalError, parse_card_subtotals
 
 
@@ -745,6 +747,17 @@ def cmd_taishin_subtotals(args):
     print(json.dumps(result, ensure_ascii=False))
 
 
+def cmd_ctbc_subtotals(args):
+    with open(args.input, encoding="utf-8") as source:
+        text = source.read()
+    try:
+        total = Decimal(args.total.replace(",", ""))
+        result = parse_ctbc_subtotals(text, total)
+    except CtbcSubtotalError as exc:
+        raise UnattendedError(exc.code, str(exc)) from exc
+    print(json.dumps(result, ensure_ascii=False))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -792,6 +805,11 @@ def main():
     taishin.add_argument("--input", required=True, help="extracted layout text path")
     taishin.add_argument("--total", required=True, help="declared integrated TWD total")
     taishin.set_defaults(func=cmd_taishin_subtotals)
+
+    ctbc = sub.add_parser("ctbc-subtotals")
+    ctbc.add_argument("--input", required=True, help="extract-text output path")
+    ctbc.add_argument("--total", required=True, help="declared 本期新增 TWD total")
+    ctbc.set_defaults(func=cmd_ctbc_subtotals)
 
     args = parser.parse_args()
     try:

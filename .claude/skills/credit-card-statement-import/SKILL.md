@@ -197,7 +197,13 @@ python3 $U extract-text --bank "$BANK_ID" --statement-month "$YYYY_MM" --input "
   python3 $U taishin-subtotals --input "$TEXT_PATH" --total "$DECLARED_TOTAL"
   ```
 
-  只接受 `matches: true` 的 `parts`，依 `card_last4` 對應 `banks.json`；不得由 agent 自行心算或推測。卡別區段、交易金額欄或總額核對失敗時整份 `permanent_error`、零寫入。
+- 中信整合帳單（一封帳單多張卡、只印一個總額）每列交易最後一欄是卡號末四碼；同樣把 `extract-text` 完整輸出存成 run-scoped 暫存檔，以帳單摘要的 `本期新增` 執行：
+
+  ```bash
+  python3 $U ctbc-subtotals --input "$TEXT_PATH" --total "$DECLARED_TOTAL"
+  ```
+
+  兩個工具都只接受 `matches: true` 的 `parts`，依 `card_last4` 用 `account-hints` 對到帳戶；不得由 agent 自行心算或推測。交易列、金額欄或總額核對失敗時整份 `permanent_error`、零寫入。中信只有一張卡時不必跑（回 `statement is not multi-card`）。
 - 整合帳單先執行 `combined`；差額不為零或差額歸屬需判斷就整份 `permanent_error`，不得沿用互動模式的人工差額決策。
 - 一封 PDF 的所有列放入同一份 batch JSON；JSON 不得含密碼、完整卡號或帳單全文。
 
@@ -209,7 +215,7 @@ python3 $U extract-text --bank "$BANK_ID" --statement-month "$YYYY_MM" --input "
 python3 $U key --message-id "$MESSAGE_ID" --part-id "$PART_ID"   # 印出 key 與 idempotency_key
 ```
 
-首次部署／force-run 先帶 `dry_run: true` 跑一輪：驗證全部通過、零寫入、不通知。
+每封 PDF 都先帶 `dry_run: true` 呼叫一次（驗證全部通過、零寫入、不通知），核對回覆：每一列開頭的帳戶名稱和幣別必須等於這一列在 `account-hints` 對到的 `account_name` 和幣別，`cycle_end` 也相同。任一列不符就是 `account_id` 抄錯了，記 `permanent_error`／`ACCOUNT_MAPPING_INVALID`、零寫入；全部相符才用**完全相同的參數**拿掉 `dry_run` 正式寫入。首次部署／force-run 只跑到試跑為止。
 
 依 `save_statements` 的結果標狀態：
 
