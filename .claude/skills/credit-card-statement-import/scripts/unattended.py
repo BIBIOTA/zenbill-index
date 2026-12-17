@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -37,12 +38,17 @@ TERMINAL_STATUSES = {"manual_conflict", "permanent_error"}
 # the same message so already-handled mail is not re-imported or re-notified.
 LEGACY_STATUS_PRIORITY = ("imported", "manual_conflict", "permanent_error", "retryable_error")
 VALID_STATUSES = {"imported", "manual_conflict", "retryable_error", "permanent_error"}
-VALID_NOTIFICATION_STATUSES = {"pending", "sent", "failed"}
 STATE_RECORD_FIELDS = {
     "bank", "message_id", "part_id", "attachment_id", "first_seen_at", "last_attempt_at",
-    "status", "error_code", "statements", "notification_status",
-    "notification_id", "last_error_notified_date",
+    "status", "error_code", "statements", "last_error_notified_date",
 }
+# Before save_statements sent the notification itself, a separate notify step
+# tracked these; records written then still carry them, and they are dropped on
+# the next state-mark.
+LEGACY_NOTIFICATION_FIELDS = ("notification_status", "notification_id")
+# Fixed namespace so one attachment always yields the same save_statements
+# idempotency_key, across runs and machines.
+IDEMPOTENCY_NAMESPACE = uuid.UUID("6c3f0d2e-4f1b-5a8e-9b7c-2d1e0f3a4b5c")
 SENSITIVE_KEY_PARTS = ("password", "secret", "pdf_text", "statement_text")
 PRIMARY_KEYCHAIN_ACCOUNT = "primary"
 SECURITY_INTERACTION_NOT_ALLOWED = 36  # `security` exit status when the keychain is locked
@@ -158,6 +164,12 @@ def attachment_key(message_id, part_id):
     return f"{quote(message_id, safe='')}/{quote(part_id, safe='')}"
 
 
+def idempotency_key(message_id, part_id):
+    """save_statements idempotency_key: one fixed UUID per PDF attachment, so a
+    retried import never sends the 「信用卡帳單已更新」notification twice."""
+    return str(uuid.uuid5(IDEMPOTENCY_NAMESPACE, attachment_key(message_id, part_id)))
+
+
 def _legacy_record(attachments, message_id):
     candidates = [
         record for key, record in attachments.items()
@@ -168,9 +180,7 @@ def _legacy_record(attachments, message_id):
         return None
 
     def rank(record):
-        sent = record.get("notification_status") == "sent"
-        return (-LEGACY_STATUS_PRIORITY.index(record["status"]), sent,
-                record.get("last_attempt_at", ""))
+        return (-LEGACY_STATUS_PRIORITY.index(record["status"]), record.get("last_attempt_at", ""))
 
     inherited = dict(max(candidates, key=rank))
     inherited.pop("attachment_id", None)
@@ -189,10 +199,8 @@ def next_action(record):
     if not record:
         return "import"
     status = record.get("status")
-    if status in TERMINAL_STATUSES:
+    if status in TERMINAL_STATUSES or status == "imported":
         return "skip"
-    if status == "imported":
-        return "skip" if record.get("notification_status") == "sent" else "notify"
     return "import"
 
 
@@ -236,9 +244,6 @@ def _validate_record(record):
         raise UnattendedError("SENSITIVE_STATE", "record contains a forbidden sensitive field")
     if record.get("status") not in VALID_STATUSES:
         raise UnattendedError("STATE_INVALID", "record has an invalid status")
-    notification_status = record.get("notification_status")
-    if notification_status is not None and notification_status not in VALID_NOTIFICATION_STATUSES:
-        raise UnattendedError("STATE_INVALID", "record has an invalid notification status")
 
 
 def _write_state(path, state):
@@ -279,24 +284,14 @@ def update_state(path, key, record):
         previous = _legacy_record(state["attachments"], record["message_id"])
     previous = previous or {}
     saved = dict(previous)
+    for legacy in LEGACY_NOTIFICATION_FIELDS:
+        saved.pop(legacy, None)
     saved.update(record)
     saved.setdefault("first_seen_at", now)
     saved["last_attempt_at"] = now
     state["attachments"][key] = saved
     _write_state(path, state)
     return saved
-
-
-def notification_summary(entries):
-    lines = []
-    for entry in entries:
-        amount = Decimal(str(entry["amount_due"]).replace(",", ""))
-        currency = entry.get("currency", "TWD")
-        amount_text = f"{amount:,.0f}" if amount == amount.to_integral() else f"{amount:,}"
-        lines.append(
-            f"{entry['bank']} {entry['account_name']}｜{entry['cycle_end']}｜{currency} {amount_text}"
-        )
-    return "；".join(lines)
 
 
 def card_last4_path():
@@ -696,7 +691,10 @@ def cmd_window(args):
 
 
 def cmd_key(args):
-    print(json.dumps({"key": attachment_key(args.message_id, args.part_id)}))
+    print(json.dumps({
+        "key": attachment_key(args.message_id, args.part_id),
+        "idempotency_key": idempotency_key(args.message_id, args.part_id),
+    }))
 
 
 def cmd_match_bank(args):
@@ -726,13 +724,6 @@ def cmd_extract_text(args):
 
 def cmd_credentials_check(_args):
     print(json.dumps(credentials_status()))
-
-
-def cmd_summary(args):
-    entries = _read_json(args.input)
-    if not isinstance(entries, list) or not entries:
-        raise UnattendedError("INVALID_SUMMARY", "summary input must be a non-empty array")
-    print(json.dumps({"title": "信用卡帳單已更新", "body": notification_summary(entries)}, ensure_ascii=False))
 
 
 def cmd_taishin_subtotals(args):
@@ -784,10 +775,6 @@ def main():
 
     credentials = sub.add_parser("credentials-check")
     credentials.set_defaults(func=cmd_credentials_check)
-
-    summary = sub.add_parser("summary")
-    summary.add_argument("--input", required=True, help="JSON array path, or - for stdin")
-    summary.set_defaults(func=cmd_summary)
 
     taishin = sub.add_parser("taishin-subtotals")
     taishin.add_argument("--input", required=True, help="extracted layout text path")

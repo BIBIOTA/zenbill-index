@@ -7,9 +7,13 @@ description: Use when saving a bank credit-card statement's totals (本期應繳
 
 把銀行信用卡電子帳單的摘要欄位存成 ZenBill 的**帳單**（`credit_card_statements` 一列，以 `(account_id, cycle_end)` 唯一）。有帳單後，總覽、帳戶頁、自動扣款的應繳總額都以帳單為準。詞彙見 `CONTEXT.md`「信用卡帳單」，決策見 `docs/adr/0002-*.md`。
 
-帳單表不牽動 `accounts.balance`：直寫 DB 不需要補餘額差額，也不碰 `transactions`。
+存帳單不牽動帳戶餘額，也不碰交易。
 
-所有 DB 操作走 `scripts/statement.py`（`--help` 看參數）。下文的 `$S` = `.claude/skills/credit-card-statement-import/scripts/statement.py`。預設 DB 是 `zenbill_prod`。
+讀寫 ZenBill 一律走 **ZenBill MCP**：`list_accounts`、`get_statement`、`save_statements`（對帳時另用 `list_transactions`）。`scripts/statement.py` 只做不碰資料的計算：帳期、整合帳單小計、把要存的列整理成 `save_statements` 的參數（`--help` 看參數）。下文的 `$S` = `.claude/skills/credit-card-statement-import/scripts/statement.py`。
+
+## 開始前：確認 ZenBill MCP
+
+先確認這幾個工具都在：`list_accounts`、`get_statement`、`save_statements`。工具不在、回 401，或回 `insufficient_scope`，就停下來，告訴使用者重新授權 ZenBill 並勾選「查看信用卡帳單」「存／刪信用卡帳單」：Claude Code 用 `/mcp`，OpenClaw 用 `openclaw mcp login zenbill`。授權好之前不要繼續。
 
 ## 互動式 Workflow
 
@@ -19,8 +23,8 @@ description: Use when saving a bank credit-card statement's totals (本期應繳
 3. 抽欄位，多幣別分開
 4. statement_date → ZenBill cycle_end
 5. 列表給使用者確認
-6. upsert 到 zenbill_prod
-7. 印出 amount_due 與 ZenBill 預估的差額
+6. save_statements 寫入
+7. 看回覆裡 amount_due 與 ZenBill 預估的差額
 8. 收尾：下一封帳單回到 Step 2；最後刪 PDF、總結
 ```
 
@@ -28,12 +32,7 @@ description: Use when saving a bank credit-card statement's totals (本期應繳
 
 ### Step 1 — 範圍
 
-問清楚帳單月份，以及是哪張卡或「所有卡」。列出候選帳戶：
-
-```bash
-python3 $S accounts            # 所有未封存的 CREDIT 帳戶：id, name, currency, closing_day, payment_due_day
-python3 $S accounts --name 永豐  # 關鍵字過濾
-```
+問清楚帳單月份，以及是哪張卡或「所有卡」。用 `list_accounts` 列出候選帳戶：類型是 `CREDIT` 的那幾列，每列有 id、名稱、幣別和結帳日（`closes day N`，就是 Step 4 的 `closing_day`）。
 
 「所有卡」時，依銀行分組：一封信可能涵蓋同一銀行的好幾張卡或好幾個幣別。完成條件：一份「銀行 → 帳單月份 → 對應的 ZenBill 帳戶」清單，使用者看過。之後**一封帳單一輪** Step 2–7，每張卡各自確認。
 
@@ -65,12 +64,12 @@ python3 $S accounts --name 永豐  # 關鍵字過濾
   python3 $S combined --total <應繳總額> --part '<帳戶名>=<小計>' --part '<帳戶名>=<小計>' ...
   ```
 
-  `matches: false`（exit 1）代表銀行層級有結轉或溢繳：停下來，把總額、各卡小計和差額給使用者看，由使用者決定差額加在哪張卡，加完再跑一次直到 `matches: true`。印出的 `note` 原樣帶進 Step 6 的 `--note`。
+  `matches: false`（exit 1）代表銀行層級有結轉或溢繳：停下來，把總額、各卡小計和差額給使用者看，由使用者決定差額加在哪張卡，加完再跑一次直到 `matches: true`。印出的 `note` 原樣放進 Step 6 那一列的 `note`。
 
   分卡金額要**跟著 ZenBill 的記法走**，不是照抄銀行的逐卡小計。銀行一筆繳款沖整份帳單，ZenBill 卻逐卡算結轉與已繳；兩邊歸屬不同，App 上就會出現某張卡「剩餘 X」、另一張「溢繳 X」：
 
-  - **回饋／點數折抵記在別張卡**（如永豐豐點折抵銀行記在幣倍卡 0402、ZenBill 記在 Sports）：從銀行那張卡的小計移到 ZenBill 記帳的那張卡。先查兩張卡在週期內的 `INCOME`（備註常寫「信用卡回饋」「記於 X 卡」）。
-  - **銀行層級的上期未繳／溢繳**：放在 ZenBill 上期**實際少繳／多繳**的那張卡，也就是前一期帳單應繳 − 前一期繳款期間轉入該卡的 TRANSFER 不為 0 的那張。
+  - **回饋／點數折抵記在別張卡**（如永豐豐點折抵銀行記在幣倍卡 0402、ZenBill 記在 Sports）：從銀行那張卡的小計移到 ZenBill 記帳的那張卡。先用 `list_transactions(account_id, cycle_end, type: INCOME)` 查兩張卡這期的收入（備註常寫「信用卡回饋」「記於 X 卡」）。
+  - **銀行層級的上期未繳／溢繳**：放在 ZenBill 上期**實際少繳／多繳**的那張卡。對每張卡跑 `get_statement(account_id, cycle_end: 前一期)`，`remaining` 不為 0 的就是那張。
   - `new_charges` 照存銀行的逐卡小計；`note` 寫出帳單小計與移動的原因，例如「帳單此卡小計 8,309；分卡依 ZenBill 記法：豐點／JCB 回饋記於 Sports」。
   - 確認方式：同一家銀行各卡的 ZenBill 預估加總應等於帳單總額。分完後逐卡跑 Step 7，各卡 `diff` 應為 0；只剩真正漏記／記錯的卡有差額。
   - 使用者用「A 卡 → B 卡」的 TRANSFER 把回饋抵卡費時（如熊本熊回饋抵 Unicard），那筆轉帳的日期必須落在**該期**的繳款期間（`cycle_end` 次日到下期 `cycle_end`），否則會算到上一期。
@@ -89,38 +88,28 @@ python3 $S cycle --closing-day <closing_day> --statement-date <statement_date>
 
 ### Step 5 — 確認（寫入前一定要做）
 
-先查每張卡這一期的現況：
-
-```bash
-python3 $S estimate --account-id <id> --cycle-end <cycle_end>
-```
+先用 `get_statement(account_id, cycle_end)` 查每張卡這一期的現況：ZenBill 預估（`estimated_amount_due`）和既有帳單（含來源 manual／skill／agent）。
 
 列成一張表給使用者，一張卡一列（整合帳單的各列放在一起，表格上方寫「整合帳單，總額 $X = 各卡小計加總」，並標出使用者決定的差額落在哪張卡）：帳戶、幣別、`cycle_end`（附銀行結帳日）、`amount_due`、`minimum_due`、`due_date`、`previous_balance`、`payments_credited`、`new_charges`、ZenBill 預估（`estimated_amount_due`）、既有帳單（`statement`，沒有就寫「無」）。
 
-寫入是**整列取代**：既有帳單存在時，要明講整列會被這次的值蓋掉，沒抽到的欄位會變成空值。`source = manual` 的是使用者手填的，特別標出來，並列出它和這次不同的欄位。完成條件：使用者對每一列都明確同意，或指出要改的值。
+寫入是**整列取代**：既有帳單存在時，要明講整列會被這次的值蓋掉，沒抽到的欄位會變成空值。`manual` 的是使用者在 App 手填的，特別標出來，並列出它和這次不同的欄位。完成條件：使用者對每一列都明確同意，或指出要改的值。
 
-### Step 6 — 寫入 `zenbill_prod`
+### Step 6 — `save_statements` 寫入
 
-```bash
-python3 $S upsert --account-id <id> --cycle-end <cycle_end> --amount-due <X> \
-  [--minimum-due X] [--due-date D] [--statement-date D] \
-  [--previous-balance X] [--payments-credited X] [--new-charges X] [--note TEXT]
-```
+1. 把確認過的列寫成 `{"entries": [...]}`（每列：`account_id`、`cycle_end`、`amount_due`，加上 Step 3 抽到的選填欄位），交給 `python3 $S batch --input <檔案或 ->` 檢查並轉成 `save_statements` 的參數。一封帳單的所有列放同一批。
+2. 呼叫 `save_statements(statements, idempotency_key)`。`idempotency_key` 每次匯入產生一個新的 UUID：同一批重送時沿用，後端只發一次「信用卡帳單已更新」通知。
+3. 依回覆處理：
+   - 寫入成功：每列都標 `source agent`，進 Step 7。
+   - `confirmation_required`（會覆蓋手動帳單）：沒有寫入。把影響清單逐項原樣告訴使用者；使用者同意後，帶同樣的參數加上 `confirm: <impact_hash>` 再呼叫一次。
+   - 400：整批都沒寫入，錯誤訊息會指出是第幾列（例如 `cycle_end` 不是這張卡的結帳日、卡片沒設繳款日卻沒給 `due_date`）。修正那一列後整批重送。
 
-- 執行 `INSERT … ON CONFLICT (account_id, cycle_end) DO UPDATE`，`source = 'skill'`，`user_id` 從 `accounts` 帶入。整列取代，和後端 `PUT /accounts/:id/statements/:cycle_end` 一致：沒帶的選填欄位寫成 null；`id`、`created_at` 保留。
-- 寫 `zenbill_prod` 前，script 會先檢查 `zenbill_api_prod` 的 `ZENBILL_DB_NAME`，不是 `zenbill_prod` 就中止。正式 APP 只讀 `zenbill_prod`，寫到 `zenbill_dev` 使用者在 APP 完全看不到，兩庫 UUID 又可能相同，很容易誤判成功（同 reconcile skill 的 Prerequisites）。
-- script 中止的情況：表不存在（後端 migration 還沒套用）、帳戶不是 CREDIT 或沒有 `closing_day`、`cycle_end` 不是該卡合法的週期結束日。照錯誤訊息回報使用者，不要繞過。
-- 想先試跑：加 `--rollback`（在 `BEGIN … ROLLBACK` 裡執行）或 `--print-sql`（只印 SQL）。
+想先試跑就加 `dry_run: true`：完整驗證（含覆蓋手動帳單的確認）但不寫入。
 
-完成條件：script 印出寫入的那一列，`source` 是 `skill`。
+完成條件：`save_statements` 回報已寫入，每一列都在回覆裡。
 
 ### Step 7 — 差額
 
-```bash
-python3 $S estimate --account-id <id> --cycle-end <cycle_end>
-```
-
-對每張卡印出 `amount_due`、`estimated_amount_due`、`diff`（= 帳單 − 預估），以及預估的組成：`cycle_net`（本期消費）+ `carryover`（結轉 = 前一期帳單應繳 − 前一期繳款期間轉入的 TRANSFER；前一期沒有帳單時為 0，不遞迴）。
+`save_statements` 的回覆已經逐列印出 `amount_due`、`estimated_amount_due`、`diff`（= 帳單 − 預估）和預估的組成：`cycle_net`（本期消費）+ `carryover`（結轉）。之後要再看，用 `get_statement(account_id, cycle_end)`。
 
 - `diff = 0` → 這期和銀行一致。
 - `diff ≠ 0` → 可能有漏記、記錯，或消費日／入帳日落在不同期。建議接著跑 `credit-card-statement-reconcile` 逐筆對帳。已經是從 reconcile 進來的，就把差額交給使用者判斷。
@@ -168,7 +157,7 @@ python3 $U credentials-check
 
    **不得用 `attachmentId` 當識別**：Gmail 每次呼叫 `messages.get` 都回傳不同的 `attachmentId`，拿它當 key 會讓同一封信每天被當成新附件重跑、重複寫帳單、重複通知。`attachmentId` 只用來下載，可在 `state-mark` 以 `--attachment-id` 附記。舊版以 `attachmentId` 為 key 的紀錄，`state-action` 會沿用同一封信最強的舊狀態（`imported` > `manual_conflict` > `permanent_error` > `retryable_error`），不會因換 key 而重跑。
 
-   `skip` 不處理；`notify` 只重試通知；`import` 才下載附件。下載到 `mktemp -d`，`finally`/trap 必須刪除整個暫存目錄。
+   `skip` 不處理（已匯入或需人工處理）；`import` 才下載附件。下載到 `mktemp -d`，`finally`/trap 必須刪除整個暫存目錄。
 
 ### 2. 安全解密與抽欄位
 
@@ -210,23 +199,26 @@ python3 $U extract-text --bank "$BANK_ID" --statement-month "$YYYY_MM" --input "
 - 整合帳單先執行 `combined`；差額不為零或差額歸屬需判斷就整份 `permanent_error`，不得沿用互動模式的人工差額決策。
 - 一封 PDF 的所有列放入同一份 batch JSON；JSON 不得含密碼、完整卡號或帳單全文。
 
-### 4. 原子寫入與狀態順序
+### 4. 原子寫入與狀態
 
-首次部署／force-run 使用：
-
-```bash
-python3 $S batch --input "$BATCH_JSON" --rollback
-```
-
-正式排程使用：
+一封 PDF 的所有列先用 `python3 $S batch --input "$BATCH_JSON"` 轉成 `save_statements` 的參數，再**一次** `save_statements` 寫入（全有或全無）；一封 PDF 只呼叫一次，不拆成多次。`idempotency_key` 用這個附件固定的 UUID：
 
 ```bash
-python3 $S batch --input "$BATCH_JSON"
+python3 $U key --message-id "$MESSAGE_ID" --part-id "$PART_ID"   # 印出 key 與 idempotency_key
 ```
 
-`batch` 會在同一 DB transaction 重新檢查所有列。任一既有 `source=manual` 時整批回傳 `MANUAL_CONFLICT`、零寫入，附件標成 `manual_conflict`；帳戶、帳期、使用者或任一列不合法也整批零寫入。禁止改用多次 `upsert` 取代 batch。
+首次部署／force-run 先帶 `dry_run: true` 跑一輪：驗證全部通過、零寫入、不通知。
 
-DB commit 成功後，**先標記 `imported`，再通知**：保存 statement id/account id/cycle end、`notification_status=pending` 與固定的 notification UUID。這個順序確保通知失敗時下一輪只跑 `notify`，不會重複寫帳單。
+依 `save_statements` 的結果標狀態：
+
+| 結果 | 狀態 | 錯誤碼 |
+|---|---|---|
+| 寫入成功 | `imported`，`statements` 存每列的 account_id、cycle_end、statement id | — |
+| `confirmation_required`（會覆蓋手動帳單） | `manual_conflict`；排程**不帶** `confirm` | `MANUAL_CONFLICT` |
+| 400（帳戶、帳期或任一列不合法） | `permanent_error` | `STATEMENT_REJECTED` |
+| MCP 工具不在、401、`insufficient_scope`、連線失敗 | `retryable_error` | `MCP_UNAVAILABLE` |
+
+「信用卡帳單已更新」通知由後端在同一個 `save_statements` 呼叫裡建立，同一個 `idempotency_key` 只會通知一次；所以寫入成功就直接標 `imported`，沒有另外的通知步驟。`MCP_UNAVAILABLE` 照第 5 節一天提醒一次，內容寫明要跑 `openclaw mcp login zenbill` 並勾選帳單權限。
 
 狀態更新用 `state-mark`，record JSON 只允許工具定義的安全欄位：
 
@@ -235,17 +227,7 @@ python3 $U state-mark --state-file /Users/yuki/openclaw/state/zenbill-credit-car
   --message-id "$MESSAGE_ID" --part-id "$PART_ID" --attachment-id "$ATTACHMENT_ID" --record "$RECORD_JSON"
 ```
 
-### 5. ZenBill 通知
-
-同一輪所有成功列先用 `summary` 合併成一則「信用卡帳單已更新」，再以狀態中固定 UUID 呼叫：
-
-```bash
-python3 $S notify --input "$NOTIFICATION_JSON"
-```
-
-`notify` 以 notification UUID 冪等建立 `CREDIT_CARD_STATEMENT_IMPORTED`，`resource_type=notifications`，再 best-effort 發 Expo push。`push_status=failed` 時記 `notification_status=failed`；下次只重跑相同 UUID 的通知。`sent` 或 `not_configured` 視為通知中心已完成，記 `notification_status=sent`。
-
-### 6. 錯誤與安靜規則
+### 5. 錯誤與安靜規則
 
 - `retryable_error` 下一輪重試；相同錯誤一天最多提醒一次。
 - `manual_conflict`、`permanent_error` 不自動重試，除非附件 key 改變或使用者明確重設狀態。

@@ -1,14 +1,10 @@
 import importlib.util
-import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
-from unittest import mock
 
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -19,8 +15,7 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(statement)
 
 ACCOUNT_ID = "00000000-0000-0000-0000-000000000001"
-USER_ID = "00000000-0000-0000-0000-000000000002"
-NOTIFICATION_ID = "00000000-0000-0000-0000-000000000003"
+OTHER_ACCOUNT_ID = "00000000-0000-0000-0000-000000000003"
 
 
 def entry(**overrides):
@@ -31,23 +26,6 @@ def entry(**overrides):
     }
     value.update(overrides)
     return value
-
-
-class AccountsProjectionTest(unittest.TestCase):
-    def test_active_credit_projection_includes_mapper_eligibility_fields(self):
-        output = io.StringIO()
-        args = SimpleNamespace(name=None, db="zenbill_prod")
-        with mock.patch.object(statement, "psql_json", return_value=[]) as query:
-            with redirect_stdout(output):
-                statement.cmd_accounts(args)
-
-        sql = query.call_args.args[1]
-        self.assertIn(
-            "SELECT id, name, type, currency, closing_day, payment_due_day, archived_at "
-            "FROM accounts",
-            sql,
-        )
-        self.assertIn("type = 'CREDIT' AND archived_at IS NULL", sql)
 
 
 class BatchPayloadTest(unittest.TestCase):
@@ -71,108 +49,72 @@ class BatchPayloadTest(unittest.TestCase):
         self.assertEqual(str(entries[0]["minimum_due"]), "1200")
 
 
-class BatchSQLTest(unittest.TestCase):
-    def test_guards_manual_rows_before_any_upsert(self):
-        entries = statement.validate_batch_payload({"entries": [entry()]})
-        sql = statement.batch_sql(entries, rollback=False)
-        self.assertIn("LOCK TABLE credit_card_statements", sql)
-        self.assertIn("MANUAL_CONFLICT", sql)
-        self.assertIn("source = 'manual'", sql)
-        self.assertIn("jsonb_to_recordset", sql)
-        self.assertLess(sql.index("MANUAL_CONFLICT"), sql.index("INSERT INTO credit_card_statements"))
-        self.assertTrue(sql.rstrip().endswith("COMMIT;"))
+# The arguments the ZenBill MCP tool save_statements accepts for one row.
+SAVE_STATEMENTS_FIELDS = {
+    "account_id", "cycle_end", "amount_due", "minimum_due", "due_date", "statement_date",
+    "previous_balance", "payments_credited", "new_charges", "note",
+}
 
-    def test_rollback_never_commits(self):
-        entries = statement.validate_batch_payload({"entries": [entry()]})
-        sql = statement.batch_sql(entries, rollback=True)
-        self.assertTrue(sql.rstrip().endswith("ROLLBACK;"))
-        self.assertNotIn("\nCOMMIT;", sql)
 
-    def test_rejects_non_credit_missing_closing_day_invalid_cycle_and_mixed_users(self):
-        entries = statement.validate_batch_payload({"entries": [entry()]})
-        sql = statement.batch_sql(entries, rollback=True)
-        for code in ("ACCOUNT_NOT_FOUND", "ACCOUNT_NOT_CREDIT", "CLOSING_DAY_MISSING",
-                     "INVALID_CYCLE_END", "MIXED_USERS"):
-            self.assertIn(code, sql)
+class SaveStatementsShapeTest(unittest.TestCase):
+    def test_batch_becomes_save_statements_arguments(self):
+        entries = statement.validate_batch_payload({"entries": [
+            entry(minimum_due="1,175.5", due_date="2026-11-01", statement_date="2026-10-18",
+                  payments_credited="0", note="整合帳單，總額 $12,000"),
+            entry(account_id=OTHER_ACCOUNT_ID, amount_due="-30"),
+        ]})
+        args = statement.save_statements_args(entries)
+        self.assertEqual(set(args), {"statements"})
+        first, second = args["statements"]
+        self.assertEqual(first, {
+            "account_id": ACCOUNT_ID, "cycle_end": "2026-10-16", "amount_due": 11750,
+            "minimum_due": 1175.5, "due_date": "2026-11-01", "statement_date": "2026-10-18",
+            "payments_credited": 0, "note": "整合帳單，總額 $12,000",
+        })
+        # 溢繳 stays negative; a missing field is left out, which save_statements clears.
+        self.assertEqual(second, {"account_id": OTHER_ACCOUNT_ID, "cycle_end": "2026-10-16", "amount_due": -30})
+        for row in args["statements"]:
+            self.assertLessEqual(set(row), SAVE_STATEMENTS_FIELDS)
+            self.assertIsInstance(row["amount_due"], int)
 
-    def test_casts_bigint_closing_day_before_date_addition(self):
-        entries = statement.validate_batch_payload({"entries": [entry()]})
-        sql = statement.batch_sql(entries, rollback=True)
-        self.assertIn("(a.closing_day - 1)::integer", sql)
+    def test_every_allowed_batch_field_is_a_save_statements_field(self):
+        self.assertEqual(statement.BATCH_ALLOWED, SAVE_STATEMENTS_FIELDS)
 
 
 class BatchCLITest(unittest.TestCase):
-    def test_print_sql_works_without_database(self):
+    def test_batch_prints_save_statements_arguments_without_a_database(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json") as payload:
             json.dump({"entries": [entry()]}, payload)
             payload.flush()
             run = subprocess.run(
-                [sys.executable, str(SCRIPT), "batch", "--input", payload.name,
-                 "--rollback", "--print-sql"],
-                capture_output=True,
-                text=True,
+                [sys.executable, str(SCRIPT), "batch", "--input", payload.name],
+                capture_output=True, text=True,
             )
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("jsonb_to_recordset", run.stdout)
-        self.assertTrue(run.stdout.rstrip().endswith("ROLLBACK;"))
+        self.assertEqual(json.loads(run.stdout), {"statements": [
+            {"account_id": ACCOUNT_ID, "cycle_end": "2026-10-16", "amount_due": 11750},
+        ]})
 
+    def test_batch_rejects_bad_input_with_a_safe_error_code(self):
+        run = subprocess.run(
+            [sys.executable, str(SCRIPT), "batch", "--input", "-"],
+            input=json.dumps({"entries": [entry(password="secret")]}),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(run.returncode, 2)
+        self.assertEqual(json.loads(run.stderr)["error_code"], "UNKNOWN_FIELD")
+        self.assertNotIn("secret", run.stderr)
 
-class NotificationTest(unittest.TestCase):
-    def test_notification_sql_is_idempotent_and_uses_statement_type(self):
-        payload = statement.validate_notification_payload({
-            "notification_id": NOTIFICATION_ID,
-            "user_id": USER_ID,
-            "title": "信用卡帳單已更新",
-            "body": "國泰 Cube 1234｜2026-10-16｜TWD 1,000",
-        })
-        sql = statement.notification_sql(payload)
-        self.assertIn("CREDIT_CARD_STATEMENT_IMPORTED", sql)
-        self.assertIn("'notifications'", sql)
-        self.assertIn("ON CONFLICT (id) DO NOTHING", sql)
-        self.assertIn(NOTIFICATION_ID, sql)
-        self.assertIn("effective AS", sql)
-        self.assertIn("FROM inserted i", sql)
+    def test_database_subcommands_are_gone(self):
+        for removed in ("accounts", "estimate", "upsert", "notify"):
+            with self.subTest(removed=removed):
+                run = subprocess.run([sys.executable, str(SCRIPT), removed], capture_output=True, text=True)
+                self.assertNotEqual(run.returncode, 0)
 
-    def test_notification_payload_rejects_unknown_secret_field(self):
-        with self.assertRaises(statement.BatchInputError) as raised:
-            statement.validate_notification_payload({
-                "notification_id": NOTIFICATION_ID,
-                "user_id": USER_ID,
-                "title": "title",
-                "body": "body",
-                "expo_push_token": "ExponentPushToken[secret]",
-            })
-        self.assertEqual(raised.exception.code, "UNKNOWN_FIELD")
-        self.assertNotIn("secret", str(raised.exception))
-
-    @mock.patch("urllib.request.urlopen")
-    def test_expo_push_uses_notifications_resource(self, urlopen):
-        response = mock.MagicMock()
-        response.status = 200
-        urlopen.return_value.__enter__.return_value = response
-        statement.send_expo_push(
-            "ExponentPushToken[value]", "信用卡帳單已更新", "body")
-        request = urlopen.call_args.args[0]
-        message = json.loads(request.data)[0]
-        self.assertEqual(message["data"], {"resource_type": "notifications"})
-
-    def test_notify_print_sql_works_without_database(self):
-        payload = {
-            "notification_id": NOTIFICATION_ID,
-            "user_id": USER_ID,
-            "title": "信用卡帳單已更新",
-            "body": "body",
-        }
-        with tempfile.NamedTemporaryFile("w", suffix=".json") as source:
-            json.dump(payload, source, ensure_ascii=False)
-            source.flush()
-            run = subprocess.run(
-                [sys.executable, str(SCRIPT), "notify", "--input", source.name, "--print-sql"],
-                capture_output=True,
-                text=True,
-            )
+    def test_self_test_passes(self):
+        run = subprocess.run([sys.executable, str(SCRIPT), "self-test"], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("CREDIT_CARD_STATEMENT_IMPORTED", run.stdout)
+        self.assertIn("self-test ok", run.stdout)
 
 
 if __name__ == "__main__":

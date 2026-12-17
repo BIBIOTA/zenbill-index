@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+import uuid
 from copy import deepcopy
 from contextlib import redirect_stdout
 from datetime import date
@@ -376,9 +377,28 @@ class BankConfigTest(unittest.TestCase):
 
 
 class StateTest(unittest.TestCase):
-    def test_imported_with_failed_notification_retries_only_notification(self):
-        record = {"status": "imported", "notification_status": "failed"}
-        self.assertEqual(unattended.next_action(record), "notify")
+    def test_imported_is_skipped_even_with_legacy_notification_state(self):
+        # save_statements sends the notification in the same call now, so an
+        # imported attachment never needs a separate notification retry.
+        for legacy in ({}, {"notification_status": "failed"}, {"notification_status": "pending"}):
+            with self.subTest(legacy=legacy):
+                self.assertEqual(unattended.next_action({"status": "imported", **legacy}), "skip")
+
+    def test_idempotency_key_is_a_stable_uuid_per_attachment(self):
+        first = unattended.idempotency_key("msg", "1")
+        self.assertEqual(first, unattended.idempotency_key("msg", "1"))
+        self.assertNotEqual(first, unattended.idempotency_key("msg", "2"))
+        self.assertEqual(str(uuid.UUID(first)), first)
+
+    def test_key_cli_prints_the_idempotency_key(self):
+        result = self._run_cli("key", "--message-id", "msg", "--part-id", "1")
+        self.assertEqual(result, {"key": "msg/1", "idempotency_key": unattended.idempotency_key("msg", "1")})
+
+    def test_state_mark_rejects_notification_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            with self.assertRaises(unattended.UnattendedError):
+                unattended.update_state(path, "msg/1", {"status": "imported", "notification_status": "sent"})
 
     def test_terminal_states_are_skipped(self):
         for status in ("manual_conflict", "permanent_error"):
@@ -416,9 +436,7 @@ class StateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.json"
             record_path = Path(directory) / "record.json"
-            record_path.write_text(json.dumps({
-                "bank": "dbs", "status": "imported", "notification_status": "sent",
-            }))
+            record_path.write_text(json.dumps({"bank": "dbs", "status": "imported"}))
             self._run_cli(
                 "state-mark", "--state-file", str(path), "--message-id", "msg",
                 "--part-id", "1", "--attachment-id", "ANGjdJ-first", "--record", str(record_path),
@@ -487,7 +505,7 @@ class StateTest(unittest.TestCase):
         self.assertEqual(result["action"], "import")
         self.assertIsNone(result["record"])
 
-    def test_notify_retry_keeps_legacy_notification_identity(self):
+    def test_legacy_notification_fields_are_dropped_on_next_mark(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.json"
             self._write_legacy_state(path, {
@@ -503,16 +521,16 @@ class StateTest(unittest.TestCase):
                 "--part-id", "1",
             )
             record_path = Path(directory) / "record.json"
-            record_path.write_text(json.dumps({"status": "imported", "notification_status": "sent"}))
+            record_path.write_text(json.dumps({"status": "imported"}))
             self._run_cli(
                 "state-mark", "--state-file", str(path), "--message-id", "msg",
                 "--part-id", "1", "--record", str(record_path),
             )
             stored = json.loads(path.read_text())["attachments"]["msg/1"]
-        self.assertEqual(action["action"], "notify")
-        self.assertEqual(stored["notification_id"], "fixed-uuid")
+        self.assertEqual(action["action"], "skip")
         self.assertEqual(stored["statements"][0]["statement_id"], "s")
-        self.assertEqual(stored["notification_status"], "sent")
+        self.assertNotIn("notification_status", stored)
+        self.assertNotIn("notification_id", stored)
 
     def test_error_notification_is_limited_to_once_per_day(self):
         self.assertFalse(unattended.should_notify_error(
@@ -526,17 +544,6 @@ class StateTest(unittest.TestCase):
             unattended.ensure_state(path)
             stored = json.loads(path.read_text())
         self.assertEqual(stored, {"version": 1, "attachments": {}})
-
-
-class SummaryTest(unittest.TestCase):
-    def test_multiple_cards_are_compact(self):
-        body = unattended.notification_summary([
-            {"bank": "國泰", "account_name": "Cube 1234", "cycle_end": "2026-10-16", "amount_due": "1000", "currency": "TWD"},
-            {"bank": "永豐", "account_name": "Sports 5678", "cycle_end": "2026-10-20", "amount_due": "2500", "currency": "TWD"},
-        ])
-        self.assertIn("國泰 Cube 1234", body)
-        self.assertIn("永豐 Sports 5678", body)
-        self.assertNotIn("password", body.lower())
 
 
 class ExtractionTest(unittest.TestCase):
