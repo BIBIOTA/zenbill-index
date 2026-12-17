@@ -13,8 +13,8 @@ describe('agentTagLabel', () => {
   })
 
   it('without created_by_agent the old marker stays', () => {
-    expect(agentTagLabel({ created_by_actor: 'agent' })?.text).toBe('Agent 記錄')
-    expect(agentTagLabel({ created_by_actor: 'agent', created_by_agent: null })?.text).toBe('Agent 記錄')
+    expect(agentTagLabel({ created_by_actor: 'agent' })?.text).toBe('agent 記錄')
+    expect(agentTagLabel({ created_by_actor: 'agent', created_by_agent: null })?.text).toBe('agent 記錄')
     expect(agentTagLabel({ created_by_actor: 'user', updated_by_actor: 'agent' }, true)?.text).toBe('agent 修改')
     expect(agentTagLabel({ created_by_actor: 'user', updated_by_actor: 'agent' })).toBeNull()
     expect(agentTagLabel({ created_by_actor: 'user' })).toBeNull()

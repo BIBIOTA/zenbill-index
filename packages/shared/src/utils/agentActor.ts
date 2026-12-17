@@ -45,7 +45,7 @@ export interface AgentTagLabel {
 
 /**
  * agent 徽章的字樣：知道是誰的 agent 時顯示「Momo 的 agent」；
- * 否則沿用「Agent 記錄」，`withEdits` 時人建、agent 最後修改的列顯示「agent 修改」。
+ * 否則沿用「agent 記錄」，`withEdits` 時人建、agent 最後修改的列顯示「agent 修改」。
  * 不顯示徽章時回 null。
  */
 export function agentTagLabel(record: ActorRecord | null | undefined, withEdits = false): AgentTagLabel | null {
@@ -53,7 +53,7 @@ export function agentTagLabel(record: ActorRecord | null | undefined, withEdits 
     const text = formatAgentBadge(record.created_by_agent.owner_nickname)
     return { text, title: `由 ${text} 記錄` }
   }
-  if (isAgentRecordedExpense(record)) return { text: 'Agent 記錄', title: AGENT_RECORDED_LABEL }
+  if (isAgentRecordedExpense(record)) return { text: 'agent 記錄', title: AGENT_RECORDED_LABEL }
   if (withEdits && isAgentEdited(record)) return { text: AGENT_MODIFIED_LABEL, title: '你記的，最後由 agent 修改' }
   return null
 }

@@ -107,9 +107,9 @@ describe('formatBenefitSwitchRecorder', () => {
   })
   it('falls back to a generic label when the agent name is missing', () => {
     expect(formatBenefitSwitchRecorder(sw({ created_by_actor: 'agent', created_by_agent_name: null })))
-      .toBe('Agent 記錄')
+      .toBe('agent 記錄')
     expect(formatBenefitSwitchRecorder(sw({ created_by_actor: 'agent', created_by_agent_name: '  ' })))
-      .toBe('Agent 記錄')
+      .toBe('agent 記錄')
   })
 })
 

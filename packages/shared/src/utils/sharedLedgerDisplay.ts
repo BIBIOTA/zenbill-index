@@ -74,7 +74,7 @@ export const INVITE_LINK_HINT = '連結 7 天內有效；重新產生會讓舊�
  * between the two is worse than none, because it teaches the user to look for
  * the wrong thing on the other device.
  */
-export const AGENT_RECORDED_LABEL = '🤖 Agent'
+export const AGENT_RECORDED_LABEL = '🤖 agent'
 
 /**
  * Whether this expense was recorded by an agent rather than by a person.
