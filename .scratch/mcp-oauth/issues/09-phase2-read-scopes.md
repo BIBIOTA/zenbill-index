@@ -8,3 +8,5 @@
 - 在 dev 跑驗收後才上 prod
 
 **Blocked by:** 08
+
+**Note（2026-12-16）：** `transaction:read`、`statement:read` 改由 `.scratch/mcp-reconcile/` 交付（issue 01、04）；本 issue 只剩 `invoice:read`、`tpass:read`、`stock:read`。

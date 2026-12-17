@@ -1,5 +1,7 @@
 # Agent 只能新增支出，只能改刪自己建的交易
 
+> **部分被 ADR 0007 取代**：持有高權限 scope `transaction:reconcile` 的 agent 可以改刪人建交易、在信用卡帳戶新增 INCOME。只有 `transaction:write` 時，本文的規則照舊。
+
 Agent 存取共同記帳（`.scratch/agent-shared-ledger-access.md`）當初劃了一條界線：agent token 的權限**封閉在共同記帳領域內**，碰不到個人帳戶與交易——連分帳明細都不准連動付款帳戶，因為那等於「任意帳戶餘額寫入權」。回饋方案與封頂追蹤要讓 OpenClaw agent 在旅途中把收據照片整理成交易、確認後寫入，並回報各方案還能刷多少，這條界線必須放寬。我們決定只放寬到一個很窄的形狀：**另簽一把新 token**，用新的 scope；agent 只能新增 **EXPENSE**，只能修改、刪除、標記 `created_by_actor = agent` 的交易；所有寫入都走既有的 transaction usecase，讓 `accounts.balance` 在同一個 DB transaction 內更新。
 
 具體規則：
