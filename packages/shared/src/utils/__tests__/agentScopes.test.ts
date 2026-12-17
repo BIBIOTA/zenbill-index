@@ -6,6 +6,8 @@ import {
   describeAgentScope,
   formatAgentBadge,
   formatAgentTokenKind,
+  formatStatementSourceBadge,
+  isAgentScopePreselected,
   splitAgentScopes,
   type KnownAgentScope,
 } from '../agentScopes'
@@ -21,16 +23,47 @@ const PHASE1: KnownAgentScope[] = [
   'reward:mark',
   'reward:write',
 ]
-const PHASE2: KnownAgentScope[] = ['transaction:read', 'invoice:read', 'statement:read', 'tpass:read', 'stock:read']
+const RECONCILE: KnownAgentScope[] = ['transaction:read', 'statement:read', 'transaction:reconcile', 'statement:write']
+const PHASE2: KnownAgentScope[] = ['invoice:read', 'tpass:read', 'stock:read']
 
 describe('AGENT_SCOPE_CATALOGUE', () => {
-  it('covers every phase-1 scope as issued and every phase-2 read scope as not yet issued', () => {
-    for (const s of PHASE1) expect(AGENT_SCOPE_CATALOGUE[s].issued, s).toBe(true)
+  it('covers phase-1 and reconcile scopes as issued and the remaining phase-2 read scopes as not yet issued', () => {
+    for (const s of [...PHASE1, ...RECONCILE]) expect(AGENT_SCOPE_CATALOGUE[s].issued, s).toBe(true)
     for (const s of PHASE2) {
       expect(AGENT_SCOPE_CATALOGUE[s].issued, s).toBe(false)
       expect(AGENT_SCOPE_CATALOGUE[s].isWrite, s).toBe(false)
     }
-    expect(Object.keys(AGENT_SCOPE_CATALOGUE).sort()).toEqual([...PHASE1, ...PHASE2].sort())
+    expect(Object.keys(AGENT_SCOPE_CATALOGUE).sort()).toEqual([...PHASE1, ...RECONCILE, ...PHASE2].sort())
+  })
+
+  it('marks only transaction:reconcile and statement:write as elevated (ADR 0007)', () => {
+    const elevated = Object.entries(AGENT_SCOPE_CATALOGUE)
+      .filter(([, e]) => e.elevated)
+      .map(([s]) => s)
+      .sort()
+    expect(elevated).toEqual(['statement:write', 'transaction:reconcile'])
+  })
+
+  it('transaction:reconcile explains what it can touch and that cascading deletes are confirmed first', () => {
+    const e = AGENT_SCOPE_CATALOGUE['transaction:reconcile']
+    expect(e.label).toBe('改刪你記的交易')
+    expect(e.isWrite).toBe(true)
+    expect(e.affectsBalance).toBe(true)
+    for (const word of ['手動', '發票', '回饋', '共同支出', '先問你']) expect(e.description, word).toContain(word)
+  })
+
+  it('statement:write explains it overrides the amount due and asks before replacing manual statements', () => {
+    const e = AGENT_SCOPE_CATALOGUE['statement:write']
+    expect(e.label).toBe('存／刪信用卡帳單')
+    expect(e.isWrite).toBe(true)
+    expect(e.affectsBalance).toBe(false)
+    for (const word of ['應繳金額', '手動', '先問你']) expect(e.description, word).toContain(word)
+  })
+
+  it('statement:read keeps PDFs and passwords out of reach', () => {
+    const e = AGENT_SCOPE_CATALOGUE['statement:read']
+    expect(e.description).toContain('PDF')
+    expect(e.description).toContain('密碼')
   })
 
   it('has a non-empty zh-TW label and description for every scope, all labels distinct', () => {
@@ -50,14 +83,23 @@ describe('AGENT_SCOPE_CATALOGUE', () => {
       .filter(([, e]) => e.isWrite)
       .map(([s]) => s)
       .sort()
-    expect(writes).toEqual(['merchant:write', 'reward:mark', 'reward:write', 'shared_expense:write', 'transaction:write'])
+    expect(writes).toEqual([
+      'merchant:write',
+      'reward:mark',
+      'reward:write',
+      'shared_expense:write',
+      'statement:write',
+      'transaction:reconcile',
+      'transaction:write',
+    ])
   })
 
-  it('only transaction:write affects account balances', () => {
+  it('only transaction:write and transaction:reconcile affect account balances', () => {
     const balance = Object.entries(AGENT_SCOPE_CATALOGUE)
       .filter(([, e]) => e.affectsBalance)
       .map(([s]) => s)
-    expect(balance).toEqual(['transaction:write'])
+      .sort()
+    expect(balance).toEqual(['transaction:reconcile', 'transaction:write'])
   })
 
   it('transaction:write reads as 新增支出 and explains balance + own-expense limits (ADR 0005)', () => {
@@ -84,6 +126,7 @@ describe('describeAgentScope', () => {
     expect(info.known).toBe(false)
     expect(info.isWrite).toBe(true)
     expect(info.issued).toBe(false)
+    expect(info.elevated).toBe(false)
     expect(info.description).not.toBe('')
   })
 
@@ -124,13 +167,68 @@ describe('splitAgentScopes', () => {
 
 describe('defaultAgentScopes', () => {
   it('pre-selects only issued read-only scopes', () => {
-    expect(defaultAgentScopes()).toEqual(['shared_ledger:read', 'account:read', 'reward:read'])
+    expect(defaultAgentScopes()).toEqual(['shared_ledger:read', 'account:read', 'reward:read', 'transaction:read', 'statement:read'])
+  })
+
+  it('never includes elevated scopes', () => {
+    for (const s of defaultAgentScopes()) expect(AGENT_SCOPE_CATALOGUE[s].elevated, s).toBe(false)
   })
 
   it('returns a fresh array each call', () => {
     const a = defaultAgentScopes()
     a.push('transaction:write')
     expect(defaultAgentScopes()).not.toContain('transaction:write')
+  })
+})
+
+describe('isAgentScopePreselected', () => {
+  it('pre-selects scopes the client asked for', () => {
+    const requested = ['account:read', 'transaction:write']
+    expect(isAgentScopePreselected('account:read', requested)).toBe(true)
+    expect(isAgentScopePreselected('transaction:write', requested)).toBe(true)
+    expect(isAgentScopePreselected('reward:read', requested)).toBe(false)
+  })
+
+  it('never pre-selects elevated scopes, even when the client asked for them', () => {
+    const requested = ['transaction:reconcile', 'statement:write', 'transaction:read']
+    expect(isAgentScopePreselected('transaction:reconcile', requested)).toBe(false)
+    expect(isAgentScopePreselected('statement:write', requested)).toBe(false)
+    expect(isAgentScopePreselected('transaction:read', requested)).toBe(true)
+  })
+
+  it('falls back to defaultAgentScopes when the client asked for nothing', () => {
+    for (const requested of [undefined, null, [], ['', '  ']]) {
+      expect(isAgentScopePreselected('account:read', requested)).toBe(true)
+      expect(isAgentScopePreselected('statement:read', requested)).toBe(true)
+      expect(isAgentScopePreselected('transaction:write', requested)).toBe(false)
+      expect(isAgentScopePreselected('transaction:reconcile', requested)).toBe(false)
+    }
+  })
+
+  it('does not pre-select unknown or not-yet-issued scopes', () => {
+    const requested = ['mystery:thing', 'invoice:read', 'toString']
+    expect(isAgentScopePreselected('mystery:thing', requested)).toBe(false)
+    expect(isAgentScopePreselected('invoice:read', requested)).toBe(false)
+    expect(isAgentScopePreselected('toString', requested)).toBe(false)
+  })
+
+  it('trims whitespace on both sides', () => {
+    expect(isAgentScopePreselected(' account:read ', ['account:read  '])).toBe(true)
+  })
+})
+
+describe('formatStatementSourceBadge', () => {
+  it('shows the agent badge for agent-saved statements', () => {
+    expect(formatStatementSourceBadge('agent')).toBe(formatAgentBadge(null))
+    expect(formatStatementSourceBadge({ source: 'agent' })).toBe('agent')
+  })
+
+  it('shows nothing for manual or skill statements, or none at all', () => {
+    expect(formatStatementSourceBadge('manual')).toBeNull()
+    expect(formatStatementSourceBadge('skill')).toBeNull()
+    expect(formatStatementSourceBadge({ source: 'manual' })).toBeNull()
+    expect(formatStatementSourceBadge(null)).toBeNull()
+    expect(formatStatementSourceBadge(undefined)).toBeNull()
   })
 })
 
@@ -170,6 +268,10 @@ describe('package entry', () => {
       'defaultAgentScopes',
       'formatAgentBadge',
       'formatAgentTokenKind',
+      'isAgentScopePreselected',
+      'formatStatementSourceBadge',
+      'AGENT_MODIFIED_LABEL',
+      'isAgentModifiedUserRecord',
     ]) {
       expect(shared, name).toHaveProperty(name)
     }

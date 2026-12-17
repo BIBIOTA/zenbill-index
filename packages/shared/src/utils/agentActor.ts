@@ -14,6 +14,14 @@ export interface ActorRecord {
   created_by_agent?: CreatedByAgent | null
 }
 
+/** 人記的交易、最後由 agent 修改時的徽章字樣。 */
+export const AGENT_MODIFIED_LABEL = 'agent 修改'
+
+/** 人記的（`created_by_actor = user`）、最後由 agent 修改（`updated_by_actor = agent`）的列。 */
+export function isAgentModifiedUserRecord(record: ActorRecord | null | undefined): boolean {
+  return record?.created_by_actor === 'user' && record.updated_by_actor === 'agent'
+}
+
 /** Whether this row was last edited by an agent (created by anyone). */
 export function isAgentEdited(record: ActorRecord | null | undefined): boolean {
   return record?.updated_by_actor === 'agent'
@@ -37,7 +45,7 @@ export interface AgentTagLabel {
 
 /**
  * agent 徽章的字樣：知道是誰的 agent 時顯示「Momo 的 agent」；
- * 否則沿用「Agent 記錄」，`withEdits` 時人建、agent 最後修改的列顯示「Agent 編輯」。
+ * 否則沿用「Agent 記錄」，`withEdits` 時人建、agent 最後修改的列顯示「agent 修改」。
  * 不顯示徽章時回 null。
  */
 export function agentTagLabel(record: ActorRecord | null | undefined, withEdits = false): AgentTagLabel | null {
@@ -46,6 +54,6 @@ export function agentTagLabel(record: ActorRecord | null | undefined, withEdits 
     return { text, title: `由 ${text} 記錄` }
   }
   if (isAgentRecordedExpense(record)) return { text: 'Agent 記錄', title: AGENT_RECORDED_LABEL }
-  if (withEdits && isAgentEdited(record)) return { text: 'Agent 編輯', title: `${AGENT_RECORDED_LABEL}（最後修改）` }
+  if (withEdits && isAgentEdited(record)) return { text: AGENT_MODIFIED_LABEL, title: '你記的，最後由 agent 修改' }
   return null
 }

@@ -455,8 +455,8 @@ export interface CreditCardDue {
 /** 應繳總額的來源：`statement`＝確定（以帳單為準）、`estimate`＝預估（本期消費 + 結轉）。 */
 export type CreditCardAmountDueSource = 'statement' | 'estimate'
 
-/** 帳單是怎麼寫進來的：`manual`＝App/Web 手動填寫、`skill`＝匯入 skill。 */
-export type CreditCardStatementSource = 'manual' | 'skill'
+/** 帳單是怎麼寫進來的：`manual`＝App/Web 手動填寫、`skill`＝匯入 skill、`agent`＝agent 透過 MCP 存入。 */
+export type CreditCardStatementSource = 'manual' | 'skill' | 'agent'
 
 /**
  * 帳單原始欄位（`credit_card_statements` 一列）。日期皆為 `YYYY-MM-DD`，金額是儲存值。

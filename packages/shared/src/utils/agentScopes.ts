@@ -6,6 +6,7 @@
  *
  * 純 TS，不依賴 React，可以單獨 import。
  */
+import type { CreditCardStatementSource } from '../types/index.ts'
 
 export interface AgentScopeEntry {
   /** consent 頁的一行標題，例如「新增支出」。 */
@@ -21,6 +22,12 @@ export interface AgentScopeEntry {
    * 標 `false`；UI 可據此隱藏或標「尚未開放」。上線時把它改成 `true`。
    */
   issued: boolean
+  /**
+   * 高權限（ADR 0007）：可以改刪你自己記的資料。授權頁即使 client 要求也不預先勾選，
+   * 標題旁要顯示警示；`defaultAgentScopes()` 也不含它。
+   * 不認得的 scope 一律是 `false`，但它們本來就不會被預選（見 `isAgentScopePreselected`）。
+   */
+  elevated: boolean
 }
 
 export const AGENT_SCOPE_CATALOGUE = {
@@ -31,6 +38,7 @@ export const AGENT_SCOPE_CATALOGUE = {
     isWrite: false,
     affectsBalance: false,
     issued: true,
+    elevated: false,
   },
   'shared_expense:write': {
     label: '記共同支出',
@@ -38,6 +46,7 @@ export const AGENT_SCOPE_CATALOGUE = {
     isWrite: true,
     affectsBalance: false,
     issued: true,
+    elevated: false,
   },
   'transaction:write': {
     label: '新增支出',
@@ -45,6 +54,7 @@ export const AGENT_SCOPE_CATALOGUE = {
     isWrite: true,
     affectsBalance: true,
     issued: true,
+    elevated: false,
   },
   'account:read': {
     label: '查看帳戶',
@@ -52,6 +62,7 @@ export const AGENT_SCOPE_CATALOGUE = {
     isWrite: false,
     affectsBalance: false,
     issued: true,
+    elevated: false,
   },
   'merchant:write': {
     label: '新增商家',
@@ -59,6 +70,7 @@ export const AGENT_SCOPE_CATALOGUE = {
     isWrite: true,
     affectsBalance: false,
     issued: true,
+    elevated: false,
   },
   'reward:read': {
     label: '查看回饋進度',
@@ -66,6 +78,7 @@ export const AGENT_SCOPE_CATALOGUE = {
     isWrite: false,
     affectsBalance: false,
     issued: true,
+    elevated: false,
   },
   'reward:mark': {
     label: '標記回饋計入',
@@ -73,6 +86,7 @@ export const AGENT_SCOPE_CATALOGUE = {
     isWrite: true,
     affectsBalance: false,
     issued: true,
+    elevated: false,
   },
   'reward:write': {
     label: '修改回饋方案',
@@ -80,29 +94,52 @@ export const AGENT_SCOPE_CATALOGUE = {
     isWrite: true,
     affectsBalance: false,
     issued: true,
+    elevated: false,
+  },
+
+  // === 對帳與帳單（ADR 0007） ===
+  'transaction:read': {
+    label: '查看交易',
+    description: '讀取你的所有交易，包含你自己手動記的和發票同步進來的。',
+    isWrite: false,
+    affectsBalance: false,
+    issued: true,
+    elevated: false,
+  },
+  'statement:read': {
+    label: '查看信用卡帳單',
+    description: '讀取帳單的應繳金額、最低應繳和繳款日；看不到帳單 PDF 和密碼。',
+    isWrite: false,
+    affectsBalance: false,
+    issued: true,
+    elevated: false,
+  },
+  'transaction:reconcile': {
+    label: '改刪你記的交易',
+    description:
+      '可以修改或刪除你手動記的、發票同步進來的交易，帳戶餘額會跟著變動，也能在信用卡記回饋收入；刪除會連動共同支出或發票時會先問你。',
+    isWrite: true,
+    affectsBalance: true,
+    issued: true,
+    elevated: true,
+  },
+  'statement:write': {
+    label: '存／刪信用卡帳單',
+    description: '存入或刪除信用卡帳單，會覆蓋帳戶頁的應繳金額；覆蓋或刪除你手動存的帳單前會先問你。',
+    isWrite: true,
+    affectsBalance: false,
+    issued: true,
+    elevated: true,
   },
 
   // === 第 2 期：唯讀擴充（尚未簽發） ===
-  'transaction:read': {
-    label: '查看交易',
-    description: '讀取你的所有交易，包含你自己手動記的。',
-    isWrite: false,
-    affectsBalance: false,
-    issued: false,
-  },
   'invoice:read': {
     label: '查看發票',
     description: '讀取同步進來的電子發票與明細。',
     isWrite: false,
     affectsBalance: false,
     issued: false,
-  },
-  'statement:read': {
-    label: '查看信用卡帳單',
-    description: '讀取帳單的應繳金額和繳款日；看不到帳單 PDF 和密碼。',
-    isWrite: false,
-    affectsBalance: false,
-    issued: false,
+    elevated: false,
   },
   'tpass:read': {
     label: '查看 TPASS',
@@ -110,6 +147,7 @@ export const AGENT_SCOPE_CATALOGUE = {
     isWrite: false,
     affectsBalance: false,
     issued: false,
+    elevated: false,
   },
   'stock:read': {
     label: '查看股票',
@@ -117,6 +155,7 @@ export const AGENT_SCOPE_CATALOGUE = {
     isWrite: false,
     affectsBalance: false,
     issued: false,
+    elevated: false,
   },
 } as const satisfies Record<string, AgentScopeEntry>
 
@@ -125,7 +164,7 @@ export type KnownAgentScope = keyof typeof AGENT_SCOPE_CATALOGUE
 export interface AgentScopeInfo extends AgentScopeEntry {
   /** 原始 scope 字串。 */
   scope: string
-  /** 目錄裡有這個 scope。不認得的 scope 以原字串顯示，並當作寫入處理（要再確認）。 */
+  /** 目錄裡有這個 scope。不認得的 scope 以原字串顯示，並當作寫入處理（要再確認），且不預選。 */
   known: boolean
 }
 
@@ -148,6 +187,7 @@ export function describeAgentScope(scope: string): AgentScopeInfo {
     isWrite: true,
     affectsBalance: false,
     issued: false,
+    elevated: false,
   }
 }
 
@@ -166,12 +206,33 @@ export function splitAgentScopes(scopes: readonly string[]): { read: AgentScopeI
   return { read, write }
 }
 
-/** client 沒帶 `scope` 參數時預選的 scope：目前有簽發的唯讀 scope。 */
+/** client 沒帶 `scope` 參數時預選的 scope：目前有簽發的唯讀 scope（不含 elevated）。 */
 export function defaultAgentScopes(): KnownAgentScope[] {
   return (Object.keys(AGENT_SCOPE_CATALOGUE) as KnownAgentScope[]).filter((s) => {
     const e = AGENT_SCOPE_CATALOGUE[s]
-    return e.issued && !e.isWrite
+    return e.issued && !e.isWrite && !e.elevated
   })
+}
+
+/**
+ * 授權頁一開始要不要勾這個 scope。
+ *
+ * - elevated scope 一律不勾，即使 client 要求（使用者要自己勾）。
+ * - 不認得或尚未簽發的 scope 不勾。
+ * - client 有要求 scope（`requestedScopes` 去掉空白後非空）：要求的就勾。
+ * - client 沒要求：退回 `defaultAgentScopes()`。
+ */
+export function isAgentScopePreselected(
+  scope: string,
+  requestedScopes: readonly string[] | null | undefined,
+): boolean {
+  const s = scope.trim()
+  if (!isKnownAgentScope(s)) return false
+  const entry: AgentScopeEntry = AGENT_SCOPE_CATALOGUE[s]
+  if (entry.elevated || !entry.issued) return false
+  const requested = (requestedScopes ?? []).map((r) => r.trim()).filter(Boolean)
+  if (requested.length === 0) return (defaultAgentScopes() as string[]).includes(s)
+  return requested.includes(s)
 }
 
 // === agent 徽章 ===
@@ -180,6 +241,17 @@ export function defaultAgentScopes(): KnownAgentScope[] {
 export function formatAgentBadge(ownerNickname: string | null | undefined): string {
   const name = ownerNickname?.trim()
   return name ? `${name} 的 agent` : 'agent'
+}
+
+/**
+ * 帳單來源徽章：agent 存的帳單顯示 agent 徽章（帳單是個人帳戶的，不帶暱稱 →「agent」）；
+ * 手動或匯入 skill 存的不顯示，回 null。
+ */
+export function formatStatementSourceBadge(
+  statement: CreditCardStatementSource | { source: CreditCardStatementSource } | null | undefined,
+): string | null {
+  const source = typeof statement === 'string' ? statement : statement?.source
+  return source === 'agent' ? formatAgentBadge(null) : null
 }
 
 export type AgentTokenKind = 'static' | 'oauth'
