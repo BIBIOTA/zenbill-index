@@ -30,12 +30,16 @@ import { createZenBillServer } from './tools.js'
 export const AGENT_SCOPES = [
   'shared_ledger:read',
   'shared_expense:write',
+  'transaction:read',
   'transaction:write',
+  'transaction:reconcile',
   'account:read',
   'merchant:write',
   'reward:read',
   'reward:mark',
   'reward:write',
+  'statement:read',
+  'statement:write',
 ] as const
 
 export const MCP_PATH = '/mcp'

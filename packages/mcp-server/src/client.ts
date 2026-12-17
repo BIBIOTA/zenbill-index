@@ -4,10 +4,15 @@
  * reward-plan progress they feed, and (reward:write) the reward plans, 權益組,
  * 切換紀錄 and 通路群組 themselves, plus 刷卡建議.
  *
+ * With the elevated scopes of ADR 0007 it also reads and reconciles any of the
+ * user's transactions (transaction:read / transaction:reconcile) and reads and
+ * saves credit card statements (statement:read / statement:write).
+ *
  * Deliberately holds no business rules. Every limit that matters — what an
  * agent token may reach, that a shared expense never links to a personal
- * account, that only EXPENSE may be created, that only agent-created
- * transactions may be changed, deleted or marked — is enforced by the server.
+ * account, which transactions an agent may create, change, delete or mark, and
+ * when a write with side effects needs confirm=<impact_hash> — is enforced by
+ * the server.
  * This layer only shapes requests and makes refusals readable.
  */
 
@@ -153,6 +158,130 @@ export interface Transaction {
   benefit_id?: string | null
   /** Resolved 權益 with its source — GET /transactions/:id only, not lists or writes. */
   benefit?: TransactionBenefit | null
+  /** TRANSFER only: the receiving account. */
+  target_account_id?: string | null
+  invoice_id?: string | null
+  /** 延到下期: counted in the next billing cycle instead of the one it falls in. */
+  billing_period_deferred?: boolean
+  /** "user", "agent", or "" when never updated. */
+  updated_by_actor?: string
+  category?: { name: string } | null
+  /** Read-time link flags (transaction:read lists and detail). */
+  has_invoice?: boolean
+  shared_expense?: TransactionSharedExpense | null
+  /** Account balance after this row, in list responses. */
+  running_balance?: number
+  /** GET /transactions/:id only: the shared expense this row belongs to. */
+  linked_shared_expense?: { id: string; ledger_name: string; settled: boolean } | null
+}
+
+/** The shared expense a transaction belongs to, as list rows carry it. */
+export interface TransactionSharedExpense {
+  ledger_id: string
+  ledger_name: string
+  expense_id: string
+}
+
+export type TransactionType = 'EXPENSE' | 'INCOME' | 'TRANSFER'
+
+/**
+ * GET /transactions for one account: either a credit card's billing cycle
+ * (cycle_end, 延到下期-aware like the app's 本期) or a plain date range
+ * (start_date and end_date, both required — the API ignores one alone).
+ */
+export interface TransactionListQuery {
+  account_id: string
+  cycle_end?: string
+  start_date?: string
+  end_date?: string
+  type?: TransactionType
+}
+
+export interface TransactionListResult {
+  rows: Transaction[]
+  /** Rows the API reports in total. */
+  total: number
+  /** True when listTransactions stopped at its page limit before reaching total. */
+  truncated: boolean
+}
+
+/** Body of POST /transactions for a credit card 回饋 (transaction:reconcile). */
+export interface CreateCardIncomeBody {
+  account_id: string
+  amount: number
+  occurred_at: string
+  category_id: string
+  merchant_id?: string
+  note?: string
+}
+
+/** One side effect a write would have, as a 409 confirmation_required lists it. */
+export interface Impact {
+  kind: string
+  /** A zh-TW sentence meant for the user, to relay as is. */
+  message: string
+  [field: string]: unknown
+}
+
+/** A credit card statement as stored (帳單). */
+export interface CreditCardStatement {
+  id: string
+  cycle_end: string
+  amount_due: number
+  minimum_due: number | null
+  due_date: string | null
+  statement_date: string | null
+  previous_balance: number | null
+  payments_credited: number | null
+  new_charges: number | null
+  source: 'manual' | 'skill' | 'agent' | string
+  note: string | null
+}
+
+/** One billing cycle of a card with its statement, estimate and payments. */
+export interface StatementView {
+  account_id: string
+  currency: string
+  cycle_start: string
+  cycle_end: string
+  is_closed: boolean
+  due_date: string
+  cycle_net: number
+  carryover: number
+  estimated_amount_due: number
+  amount_due: number
+  amount_due_source: 'statement' | 'estimate'
+  amount_paid: number
+  remaining: number
+  /** Statement amount_due − estimated_amount_due; null without a statement. */
+  diff: number | null
+  statement: CreditCardStatement | null
+}
+
+/** One row of PUT /statements/batch; replaces that card's statement for the cycle. */
+export interface StatementRow {
+  account_id: string
+  cycle_end: string
+  amount_due: number
+  minimum_due?: number
+  due_date?: string
+  statement_date?: string
+  previous_balance?: number
+  payments_credited?: number
+  new_charges?: number
+  note?: string
+}
+
+export interface SaveStatementsOptions {
+  dry_run?: boolean
+  confirm?: string
+  idempotency_key?: string
+}
+
+export interface SaveStatementsResult {
+  statements: StatementView[]
+  notification: { status: string; id?: string; error?: string } | null
+  dry_run: boolean
 }
 
 /** Body of POST /transactions as this server sends it: EXPENSE only. */
@@ -187,6 +316,8 @@ export interface UpdatePersonalExpenseBody {
   original_currency?: string
   exchange_rate?: number
   country_override?: string | null
+  /** 指定權益; null clears it. */
+  benefit_id?: string | null
 }
 
 export interface CreateMerchantBody {
@@ -434,6 +565,7 @@ interface ApiEnvelope<T> {
   code: number
   message: string
   data: T
+  pagination?: { page: number; page_size: number; total: number; total_pages: number }
 }
 
 /**
@@ -453,7 +585,23 @@ export class ZenBillApiError extends Error {
   }
 }
 
-/** How many pages listExpenses will walk before giving up. */
+/**
+ * A 409 confirmation_required (ADR 0007): the write has side effects and
+ * nothing was changed. Repeating it with confirm=impactHash carries it out —
+ * but only once the user has seen `impacts` and agreed.
+ */
+export class ConfirmationRequiredError extends ZenBillApiError {
+  constructor(
+    message: string,
+    readonly impactHash: string,
+    readonly impacts: Impact[],
+  ) {
+    super(409, message)
+    this.name = 'ConfirmationRequiredError'
+  }
+}
+
+/** How many pages listExpenses and listTransactions will walk before giving up. */
 const MAX_PAGES = 20
 const PAGE_SIZE = 100
 
@@ -578,11 +726,93 @@ export class ZenBillClient {
   }
 
   async updatePersonalExpense(transactionId: string, body: UpdatePersonalExpenseBody): Promise<Transaction> {
-    return this.request<Transaction>('PUT', `/transactions/${transactionId}`, body)
+    return this.updateTransaction(transactionId, body)
   }
 
   async deletePersonalExpense(transactionId: string): Promise<void> {
-    await this.request<null>('DELETE', `/transactions/${transactionId}`)
+    await this.deleteTransaction(transactionId)
+  }
+
+  // --- Reconcile (transaction:read / transaction:reconcile, ADR 0007) ---
+
+  /**
+   * One account's transactions, walking pages of PAGE_SIZE up to MAX_PAGES.
+   * Includes TRANSFERs into the account (a card's payments) as well as rows
+   * the account is the source of.
+   */
+  async listTransactions(q: TransactionListQuery): Promise<TransactionListResult> {
+    const rows: Transaction[] = []
+    let total = 0
+    let pages = 0
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const query = new URLSearchParams({ account_id: q.account_id })
+      if (q.cycle_end) query.set('cycle_end', q.cycle_end)
+      if (q.start_date) query.set('start_date', q.start_date)
+      if (q.end_date) query.set('end_date', q.end_date)
+      if (q.type) query.set('type', q.type)
+      query.set('page', String(page))
+      query.set('page_size', String(PAGE_SIZE))
+      const envelope = await this.requestEnvelope<Transaction[] | null>('GET', `/transactions?${query}`)
+      const batch = envelope.data ?? []
+      rows.push(...batch)
+      total = envelope.pagination?.total ?? rows.length
+      pages = envelope.pagination?.total_pages ?? page
+      if (batch.length < PAGE_SIZE || page >= pages) break
+    }
+    return { rows, total, truncated: rows.length < total }
+  }
+
+  /** One transaction with its resolved 權益 and linked shared expense. */
+  async getTransaction(transactionId: string): Promise<Transaction> {
+    return this.request<Transaction>('GET', `/transactions/${transactionId}`)
+  }
+
+  async updateTransaction(transactionId: string, body: UpdatePersonalExpenseBody): Promise<Transaction> {
+    return this.request<Transaction>('PUT', `/transactions/${transactionId}`, body)
+  }
+
+  /** Throws ConfirmationRequiredError when the delete has side effects and confirm is missing or stale. */
+  async deleteTransaction(transactionId: string, confirm?: string): Promise<void> {
+    await this.request<null>('DELETE', `/transactions/${transactionId}${confirmQuery(confirm)}`)
+  }
+
+  /** 延到下期 on or off. Ids that are not the user's are skipped and not counted. */
+  async setBillingDeferred(transactionIds: string[], deferred: boolean): Promise<{ updated_count: number }> {
+    return this.request<{ updated_count: number }>('PATCH', '/transactions/batch-defer', {
+      transaction_ids: transactionIds,
+      deferred,
+    })
+  }
+
+  async createCardIncome(body: CreateCardIncomeBody): Promise<Transaction> {
+    return this.request<Transaction>('POST', '/transactions', { type: 'INCOME', ...body })
+  }
+
+  // --- Credit card statements (statement:read / statement:write) ---
+
+  async getLatestClosedStatement(accountId: string): Promise<StatementView> {
+    return this.request<StatementView>('GET', `/accounts/${accountId}/statements/latest-closed`)
+  }
+
+  async getStatement(accountId: string, cycleEnd: string): Promise<StatementView> {
+    return this.request<StatementView>('GET', `/accounts/${accountId}/statements/${cycleEnd}`)
+  }
+
+  /** All rows or none. Throws ConfirmationRequiredError when a row would overwrite a manual statement. */
+  async saveStatements(rows: StatementRow[], opts: SaveStatementsOptions = {}): Promise<SaveStatementsResult> {
+    const query = new URLSearchParams()
+    if (opts.dry_run) query.set('dry_run', 'true')
+    if (opts.confirm) query.set('confirm', opts.confirm)
+    const qs = query.toString()
+    return this.request<SaveStatementsResult>('PUT', `/statements/batch${qs ? `?${qs}` : ''}`, {
+      statements: rows,
+      ...(opts.idempotency_key ? { idempotency_key: opts.idempotency_key } : {}),
+    })
+  }
+
+  /** Throws ConfirmationRequiredError for a manual statement without a matching confirm. */
+  async deleteStatement(accountId: string, cycleEnd: string, confirm?: string): Promise<void> {
+    await this.request<null>('DELETE', `/accounts/${accountId}/statements/${cycleEnd}${confirmQuery(confirm)}`)
   }
 
   // --- Reward plans (scopes reward:read, reward:mark) ---
@@ -697,7 +927,16 @@ export class ZenBillClient {
     await this.request<null>('PUT', `/reward-plans/${planId}/marks/${transactionId}`, { included })
   }
 
+  /** Removes the mark: the plan's own rule decides again. */
+  async clearRewardMark(planId: string, transactionId: string): Promise<void> {
+    await this.request<null>('DELETE', `/reward-plans/${planId}/marks/${transactionId}`)
+  }
+
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    return (await this.requestEnvelope<T>(method, path, body)).data as T
+  }
+
+  private async requestEnvelope<T>(method: string, path: string, body?: unknown): Promise<Partial<ApiEnvelope<T>>> {
     let response: Response
     try {
       response = await fetch(`${this.baseUrl}${path}`, {
@@ -724,14 +963,34 @@ export class ZenBillClient {
     }
 
     if (!response.ok) {
+      const confirmation = confirmationOf(response.status, envelope.data)
+      if (confirmation) {
+        throw new ConfirmationRequiredError(
+          envelope.message?.trim() || 'confirmation_required',
+          confirmation.impact_hash,
+          confirmation.impacts,
+        )
+      }
       throw new ZenBillApiError(
         response.status,
         explain(response.status, envelope.message) + conflictPlans(response.status, envelope.data),
       )
     }
 
-    return envelope.data as T
+    return envelope
   }
+}
+
+function confirmQuery(confirm?: string): string {
+  return confirm ? `?confirm=${encodeURIComponent(confirm)}` : ''
+}
+
+/** The data of a 409 confirmation_required, or undefined for any other response. */
+function confirmationOf(status: number, data: unknown): { impact_hash: string; impacts: Impact[] } | undefined {
+  if (status !== 409 || !data || typeof data !== 'object') return undefined
+  const d = data as { code?: unknown; impact_hash?: unknown; impacts?: unknown }
+  if (d.code !== 'confirmation_required' || typeof d.impact_hash !== 'string') return undefined
+  return { impact_hash: d.impact_hash, impacts: Array.isArray(d.impacts) ? (d.impacts as Impact[]) : [] }
 }
 
 /**

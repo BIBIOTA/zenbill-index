@@ -18,7 +18,8 @@ function readConfig(): { baseUrl: string; token: string } {
       'ZENBILL_AGENT_TOKEN is not set. Issue one with:\n' +
         '  docker exec -it zenbill_api /app/agent_token issue --user <uuid> --name claude-code --scopes shared_ledger:read,shared_expense:write\n' +
         '  (personal expenses & reward progress: add transaction:write,account:read,merchant:write,reward:read,reward:mark)\n' +
-        '  (reward plans, 權益組, 切換紀錄, 通路群組: add reward:read,reward:write)',
+        '  (reward plans, 權益組, 切換紀錄, 通路群組: add reward:read,reward:write)\n' +
+        '  (credit card reconcile and statements, elevated: add transaction:read,transaction:reconcile,statement:read,statement:write)',
     )
     process.exit(1)
   }

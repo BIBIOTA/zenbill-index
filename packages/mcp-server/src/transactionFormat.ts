@@ -68,7 +68,13 @@ export function formatTransaction(t: Transaction, currency?: string, benefits: N
   const benefit = benefitLabel ? `  ${benefitLabel}` : ''
   const note = t.note ? `  "${t.note}"` : ''
   const country = t.spending_country ? `  [${t.spending_country}]` : ''
-  const actor = t.created_by_actor === 'agent' ? '  [by agent]' : '  [by person — read-only]'
+  // A person's transaction is no longer read-only to every agent: transaction:reconcile may change it.
+  const actor =
+    t.created_by_actor === 'agent'
+      ? '  [by agent]'
+      : t.updated_by_actor === 'agent'
+        ? '  [by person, agent 修改]'
+        : '  [by person]'
   return `${t.id}  ${dayOf(t.occurred_at)}  ${t.type} ${amount}${original}${merchant}${wallet}${benefit}${note}${country}${actor}`
 }
 

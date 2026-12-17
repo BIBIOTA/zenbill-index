@@ -1,6 +1,6 @@
 # @zenbill/mcp-server
 
-透過 MCP 讓 AI Agent 用自然語言操作 ZenBill 的**共同記帳**，以及（另簽 scope 後）記**個人支出**、查**回饋方案進度**。
+透過 MCP 讓 AI Agent 用自然語言操作 ZenBill 的**共同記帳**，以及（另簽 scope 後）記**個人支出**、查**回饋方案進度**，和（高權限 scope）做**信用卡對帳**、存**帳單**。
 
 ```
 「記一筆昨天跟 Momo 吃飯 800 對半分」
@@ -8,6 +8,7 @@
 「刪掉剛才那筆」
 「（收據照片）熊本熊」→ 整理成一筆支出，確認後寫入
 「熊本熊指定店還能刷多少？」
+「（帳單 PDF）幫我對 11 月的信用卡帳單」→ 逐筆比對、列出要改的，確認後修正並存帳單
 ```
 
 ## Agent 能做什麼、不能做什麼
@@ -27,13 +28,31 @@
 
 | 能 | 不能 |
 |---|---|
-| 列出帳戶、商家、分類、行動支付 | 新增 INCOME、TRANSFER，或綁發票；新增／刪除行動支付 |
-| 新建商家 | 修改／刪除**人建的**交易 |
-| 新增 **EXPENSE**（餘額同步更新） | 對人建的交易做回饋方案標記 |
-| 修改／刪除 **agent 自己建的**支出 | 刪除已屬於共同支出的交易 |
-| 查回饋方案進度；對自己建的支出標記計入 | 刪除或複製回饋方案、權益組、通路群組 |
+| 列出帳戶、商家、分類、行動支付 | 新增 TRANSFER、綁發票；新增 INCOME（信用卡回饋例外，見下節）；新增／刪除行動支付 |
+| 新建商家 | 修改／刪除**人建的**交易（除非另有 `transaction:reconcile`，見下節） |
+| 新增 **EXPENSE**（餘額同步更新） | 對人建的交易做回饋方案標記（除非另有 `transaction:reconcile`） |
+| 修改／刪除 **agent 自己建的**支出 | 刪除或複製回饋方案、權益組、通路群組 |
+| 查回饋方案進度；對自己建的支出標記計入 | |
 | （`reward:write`）建立／修改**任何**回饋方案、權益組、通路群組 | 刪除人或其他 agent 記的切換紀錄 |
 | （`reward:write`）記切換紀錄（可補記過去）、刪自己記的 | 修改商家（含 `group_ids`；`PUT /merchants` 不開放） |
+
+### 信用卡對帳與帳單（ADR 0007，高權限 scope）
+
+`transaction:reconcile`、`statement:write` 是**高權限**：授權頁預設不勾、旁邊有警示，要使用者自己勾。
+
+| 能 | 不能 |
+|---|---|
+| （`transaction:read`）列出一個帳戶的交易：信用卡本期（`cycle_end`，和 App 帳戶頁「本期」一致）或日期區間；讀單筆含權益判定來源 | 讀全部帳戶混在一起的交易清單、交易統計 |
+| （`transaction:reconcile`）修改**人建的**交易：帳戶、金額、日期、外幣、行動支付、商家、分類、備註、國家、指定權益 | 改交易類型、轉帳的對方帳戶、綁定發票（一律 403，到 App 改） |
+| （`transaction:reconcile`）刪除人建的交易，連帶效果和 App 一樣——**有連帶效果時要使用者確認**（兩段式） | 不經確認就刪除屬於共同支出、被當結清款或連到發票的交易 |
+| （`transaction:reconcile`）標記／清除「延到下期」；對任何交易做方案計入標記 | 新增 INCOME 到非信用卡帳戶、INCOME 帶行動支付／發票／轉帳對方 |
+| （`transaction:reconcile`）在信用卡記一筆回饋收入（INCOME，需收入分類） | |
+| （`statement:read`）查某期帳單：應繳、預估、差額、已繳、剩餘 | 讀帳單 PDF、密碼 |
+| （`statement:write`）整批存帳單（全有或全無，可 `dry_run`）、刪帳單 | 不經確認就覆蓋或刪除**手動**輸入的帳單 |
+
+**兩段式確認**：刪除有連帶效果的交易、覆蓋或刪除手動帳單時，第一次呼叫**不會動資料**，工具回 `confirmation_required`、每項影響的中文說明與 `impact_hash`。agent 必須把影響原樣告訴使用者，**使用者同意後**才可以帶 `confirm: "<impact_hash>"` 再呼叫一次；禁止自動帶 `confirm` 重送。兩次之間影響變了，會再回一次新的清單和 hash。
+
+修改人建交易**直接寫入**，不需確認；但行為和 App 一致：不會自動清「延到下期」（工具回應會提醒）、屬於共同支出的交易改金額**不會**同步分攤金額。
 
 這些限制**由後端強制執行**。這個 MCP server 不提供帳本寫入工具、工具參數也不暴露 `payment_account_id` 之類的欄位，但那只是縱深防禦——安全性不依賴這一層。
 
@@ -133,6 +152,16 @@ docker exec -it zenbill_api /app/agent_token issue \
   --days 30
 ```
 
+信用卡對帳與存帳單（高權限，ADR 0007）也**另簽一把**：
+
+```bash
+docker exec -it zenbill_api /app/agent_token issue \
+  --user <你的 user UUID> \
+  --name claude-code-reconcile \
+  --scopes account:read,transaction:read,transaction:write,transaction:reconcile,reward:read,statement:read,statement:write \
+  --days 7
+```
+
 | scope | 開放 |
 |---|---|
 | `transaction:write` | 新增 EXPENSE、改刪 agent 建的交易、查相似交易、讀分類 |
@@ -141,6 +170,10 @@ docker exec -it zenbill_api /app/agent_token issue \
 | `reward:read` | 方案與進度 |
 | `reward:mark` | 對 agent 建的交易做計入標記（`create_expense` 的 `reward_plan_ids` 需要） |
 | `reward:write` | 建立／修改回饋方案（任何方案，不能刪、不能複製）、權益組、通路群組；記切換紀錄、刪自己記的切換 |
+| `transaction:read` | 列出一個帳戶的交易（`cycle_end` 或 `start_date`＋`end_date`）、讀單筆交易（含權益判定來源、所屬共同支出） |
+| `transaction:reconcile` **（高權限）** | 修改／刪除人建交易（不能改類型、轉帳對方、發票；刪除有連帶效果要確認）、標記延到下期、對任何交易做方案標記、信用卡回饋 INCOME |
+| `statement:read` | 查信用卡某期帳單、最近一期已結帳帳單 |
+| `statement:write` **（高權限）** | 整批存帳單、刪帳單（覆蓋或刪除手動帳單要確認） |
 
 `reward:read` 也涵蓋權益組、切換紀錄、通路群組與刷卡建議（`/reward-recommendations`）。
 
@@ -209,13 +242,28 @@ pnpm --filter @zenbill/mcp-server build
 | `list_categories` | `include_income?` | 支出分類樹 |
 | `find_similar_transactions` | `account_id`、`date`、`amount` | 查重複：同帳戶、同日、`amount` 或 `original_amount` 相同；有指定權益的交易附「權益：X（手動指定）」 |
 | `create_expense` | `account_id`、`date`、`amount`、`category_id?`、`merchant_id?`、`wallet_id?`、`note?`、`original_amount?`、`original_currency?`、`exchange_rate?`、`country_override?`、`reward_plan_ids?` | 新增 EXPENSE；逐一標記方案計入，回報標記結果、新餘額、寫入後各方案進度 |
-| `update_agent_expense` | `transaction_id` + 任一欄位（`date`、`amount`…；`wallet_id: null`、`country_override: null` 清除） | 改 agent 建的支出；結果附指定權益（若有） |
-| `delete_agent_expense` | `transaction_id` | 刪 agent 建的支出（餘額還原） |
+| `update_agent_expense` | 同 `update_transaction` | **舊名**，請改用 `update_transaction`（同一個工具） |
+| `delete_agent_expense` | 同 `delete_transaction` | **舊名**，請改用 `delete_transaction`（同一個工具） |
 | `list_reward_progress` | `account_id?`、`offset?`（需 `account_id`） | 方案進度總覽：已刷、上限、剩餘可刷、預估回饋 |
 | `get_reward_plan_progress` | `plan_id`、`offset?`、`transactions?`（`none`/`included`/`all`）、`limit?` | 單一方案某期進度，可列計入／不計入明細（明細附指定權益） |
 | `get_reward_summary` | `account_id`、`from?` + `to?`（成對）或 `period?`（`current`/`previous`）、`scope?`（`all`/`overseas`） | 總回饋率：同一張卡（共用方案的帳戶）在區間內的預估總回饋、消費、毛回饋率、扣國外交易服務費後的淨回饋率，與各方案貢獻（封頂標 `[CAPPED]`）；唯讀 |
 
-**交易的權益**：交易輸出的「權益：樂饗購（手動指定）」只來自交易的**指定權益**（`benefit_id`，依消費當天的權益組才有）。來源文案與 `@zenbill/shared` 的 `TRANSACTION_BENEFIT_SOURCE_LABELS` 一致：`manual` 手動指定、`switch` 依切換紀錄、`month` 當月權益；後兩者只在 `GET /transactions/:id` 的 `benefit` 裡出現，而該路由不開放 agent token，所以依切換紀錄／當月權益判定出來的權益不會顯示（要查目前權益用 `list_benefit_sets`）。權益名稱靠 `list_benefit_sets` 換算，沒有 `reward:read` 時顯示 UUID。寫入工具（`create_expense`、`update_agent_expense`、`create_merchant`）**沒有**權益參數，`create_expense` 也不會帶入商家預設權益。
+**交易的權益**：清單類輸出的「權益：樂饗購（手動指定）」只來自交易的**指定權益**（`benefit_id`，依消費當天的權益組才有）。來源文案與 `@zenbill/shared` 的 `TRANSACTION_BENEFIT_SOURCE_LABELS` 一致：`manual` 手動指定、`switch` 依切換紀錄、`month` 當月權益；後兩者只在 `GET /transactions/:id` 的 `benefit` 裡出現，所以要用 `get_transaction`（需 `transaction:read`）才看得到依切換紀錄／當月權益判定出來的權益。權益名稱靠 `list_benefit_sets` 換算，沒有 `reward:read` 時顯示 UUID。`create_expense`、`create_merchant` **沒有**權益參數，`create_expense` 也不會帶入商家預設權益；`update_transaction` 可用 `benefit_id` 改或清（`null`）指定權益。
+
+信用卡對帳與帳單（ADR 0007；scope 見上表）：
+
+| 工具 | scope | 參數 | 用途 |
+|---|---|---|---|
+| `list_transactions` | `transaction:read` | `account_id` + `cycle_end` 或 `from` + `to`（成對）、`type?` | 一個帳戶的交易，含轉入（信用卡繳款標「轉入」）。每行標出發票、共同支出〈帳本〉、延到下期、agent 建立／agent 修改；最後是各類型筆數與合計、淨支出（EXPENSE − INCOME）。每頁 100 筆、最多 20 頁，超過時明說「已截斷」 |
+| `get_transaction` | `transaction:read` | `transaction_id` | 單筆：權益與判定來源、所屬共同支出（是否已結清）、發票、延到下期、建立／修改者 |
+| `update_transaction` | `transaction:write` 或 `transaction:reconcile` | `transaction_id` + 任一欄位（`date`、`amount`、`account_id`、`category_id`、`merchant_id`、`wallet_id`、`note`、外幣、`country_override`、`benefit_id`；`null` 清除 `wallet_id`／`country_override`／`benefit_id`） | 直接寫入；後端決定能不能改。這筆仍標著延到下期時，回應附提醒（用 `set_billing_deferred` 清） |
+| `delete_transaction` | `transaction:write` 或 `transaction:reconcile` | `transaction_id`、`confirm?` | 刪除（餘額還原）。有連帶效果時回影響清單與 `impact_hash`，**使用者同意後**才帶 `confirm` |
+| `set_billing_deferred` | `transaction:reconcile` | `transaction_ids`、`deferred` | 標記／清除延到下期；回報「N of M」，別人的或不存在的 id 會被略過 |
+| `create_card_income` | `transaction:reconcile` | `account_id`、`date`、`amount`、`category_id`（收入分類）、`merchant_id?`、`note?` | 信用卡回饋收入；回應附新餘額 |
+| `mark_reward_plan` | `reward:mark` 或 `transaction:reconcile` | `plan_id`、`transaction_id`、`mark`（`included`／`excluded`／`clear`） | 計入／不計入／清除標記 |
+| `get_statement` | `statement:read` | `account_id` + `cycle_end` 或 `latest_closed: true` | 週期、繳款日、應繳（帳單或預估）、預估、差額、已繳、剩餘、帳單欄位與來源 |
+| `save_statements` | `statement:write` | `statements[]`（1–50 列：`account_id`、`cycle_end`、`amount_due`、`minimum_due?`、`due_date?`、`statement_date?`、`previous_balance?`、`payments_credited?`、`new_charges?`、`note?`）、`dry_run?`、`confirm?`、`idempotency_key?` | 全有或全無、每列整列取代；回應每列附應繳 vs 預估與差額、通知狀態。覆蓋手動帳單要確認 |
+| `delete_statement` | `statement:write` | `account_id`、`cycle_end`、`confirm?` | 刪某期帳單；手動帳單要確認 |
 
 回饋方案設定、權益與通路群組（`reward:read`；寫入需 `reward:write`）：
 
@@ -257,15 +305,21 @@ partner 會看到資料從 Sheet 上消失，而那既不是他本人的操作�
 | 缺少 scope | `insufficient_scope: missing required scope: ...`（stdio 版沒有 `insufficient_scope:` 前綴） | 重新授權並勾選該 scope／用正確的 scope 重簽 |
 | 端點不開放給 agent | `not available to agent tokens` | 這件事只能在 App 裡做 |
 | 刪除已連動交易的明細 | `linked to a personal transaction; delete it from the ZenBill app instead` | 到 App 刪除該筆 |
-| 新增 INCOME／TRANSFER | `agent tokens can only record expenses (EXPENSE); …` | 到 App 記 |
-| 改、刪、標記人建的交易 | `agent tokens can only change/mark transactions an agent created; …` | 到 App 改 |
-| 刪除屬於共同支出的交易 | `this transaction belongs to a shared expense; delete it in the app` | 到 App 刪 |
+| 新增 TRANSFER，或沒有 `transaction:reconcile` 時新增 INCOME | `agent tokens can only record expenses (EXPENSE); …` | 到 App 記；信用卡回饋用 `create_card_income` |
+| 回饋收入記在非信用卡、分類不是收入分類 | 403／400，訊息說明原因 | 換信用卡帳戶、用 `list_categories include_income` 選收入分類 |
+| 只有 `transaction:write`、`reward:mark` 時改、刪、標記人建的交易 | `agent tokens can only change/mark transactions an agent created; …` | 到 App 改，或重新授權並勾 `transaction:reconcile` |
+| 改交易類型、轉帳對方帳戶、綁定發票 | `agent tokens cannot change a transaction's type; change it in the app` 之類 | 到 App 改 |
+| 有連帶效果的刪除、覆蓋／刪除手動帳單（HTTP 409） | 不是錯誤：`confirmation_required`、每項影響的中文說明、`impact_hash`，並註明「尚未變更任何資料」 | 把影響原樣告訴使用者；同意後帶 `confirm: "<impact_hash>"` 再呼叫一次。影響變了會再收到新的清單 |
+| 帳單整批某一列不合法（400） | `statements[i]: …; nothing was written` | 修正那一列後整批重送 |
 
 401（憑證失效）與 403（不被允許）刻意分開——前者要換 token 或重新授權，後者換 token 沒有用（`insufficient_scope` 除外：重新授權時勾選該 scope）。
 
 ## 實作註記
 
-- **日期區間在此端過濾。** 後端 `GET /expenses` 只支援分頁，沒有日期參數。本 server 逐頁抓取後過濾，最多走 20 頁（每頁 100 筆）。若帳本很大且區間很舊，可能觸及上限。
+- **`list_transactions` 在此端分頁**：每頁 100 筆、最多 20 頁（2000 筆），超過時回應寫明「已截斷」與總筆數，合計只涵蓋列出的交易。`from`／`to` 必須成對，因為 API 只收到其中一個時會默默忽略。
+- **`confirmation_required` 以一般結果回傳**（不是 `isError`）：沒有失敗，寫入在等使用者同意。工具從不自己帶 `confirm` 重送。
+- **`update_transaction` 的延到下期提醒**：只要回傳的交易仍是 `billing_period_deferred: true` 就提醒（不論這次有沒有改日期），因為修改永遠不會清這個標記。
+- **共同支出的日期區間在此端過濾。** 後端 `GET /expenses` 只支援分頁，沒有日期參數。本 server 逐頁抓取後過濾，最多走 20 頁（每頁 100 筆）。若帳本很大且區間很舊，可能觸及上限。
 - **API 回傳 RFC3339 時間戳**（`2026-05-31T00:00:00Z`），呼叫端給的是純日期。比較前一律用 `dayOf()` 截成日曆日，否則區間上界會少一天。
 - **`date` 參數轉成 `YYYY-MM-DDT00:00:00Z`** 送給交易 API，與 App 既有資料的形狀一致。
 - **`create_expense` 的寫入後進度**取該筆日期所在那一期（先試 offset 0，不在期間內再試 -1）。

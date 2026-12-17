@@ -16,8 +16,16 @@
  * Personal expenses (ADR 0005, separate token scopes): read accounts,
  * merchants, 行動支付 (wallets), categories and reward-plan progress; create EXPENSE transactions;
  * change, delete or reward-mark only the transactions the agent itself
- * created. There is no tool for INCOME, TRANSFER, invoices or anything a
- * person recorded.
+ * created.
+ *
+ * Reconcile and statements (ADR 0007, elevated scopes): list and read any of
+ * the account's transactions (transaction:read); change, delete, defer and
+ * reward-mark the user's own transactions and record a credit card's 回饋
+ * INCOME (transaction:reconcile); read and save credit card statements
+ * (statement:read / statement:write). Type, transfer target and invoice
+ * links stay in the app. Writes with side effects come back as
+ * confirmation_required and are only carried out when called again with
+ * confirm=<impact_hash> after the user agreed.
  *
  * Reward setup (reward:read / reward:write): list, create and update reward
  * plans (any plan, not only the agent's), 權益組 and 通路群組; record a
@@ -33,6 +41,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import {
+  ConfirmationRequiredError,
   dayOf,
   ZenBillApiError,
   ZenBillClient,
@@ -43,8 +52,17 @@ import {
   type RewardProgressTransaction,
   type RewardSummary,
   type SplitMethod,
+  type StatementRow,
   type Transaction,
+  type UpdatePersonalExpenseBody,
 } from './client.js'
+import {
+  formatConfirmationRequired,
+  formatReconcileRow,
+  formatSaveStatementsResult,
+  formatStatementView,
+  formatTransactionList,
+} from './reconcileFormat.js'
 import {
   findBenefit,
   formatBenefitSet,
@@ -101,8 +119,23 @@ function formatSplit(owner: string, partner: string, e: {
 
 /** The restriction every personal-expense tool restates. */
 const AGENT_WRITE_LIMIT =
-  '只能新增支出；不能碰人建的交易。Only creates EXPENSE transactions and can only change, delete or mark ' +
-  'transactions this agent created — anything a person recorded is refused (403).'
+  '只能新增支出；transaction:write 只能改刪 agent 建的交易。Only creates EXPENSE transactions; with transaction:write ' +
+  'it can only change, delete or mark transactions an agent created — a person\'s are refused (403) unless the ' +
+  'token also has transaction:reconcile (elevated; see update_transaction).'
+
+/** What transaction:reconcile adds and what it never allows. */
+const RECONCILE_LIMIT =
+  'transaction:write 只能動 agent 建的交易；transaction:reconcile（高權限）可動使用者自己建的交易，但類型、轉帳對方帳戶、' +
+  '綁定發票一律不能改（到 App 改）。With transaction:write only agent-created transactions; with transaction:reconcile ' +
+  '(elevated) also the user\'s own. Never the type, the transfer target or the invoice link (403 — that stays in the app).'
+
+/** The two-step rule restated by every tool that can come back with confirmation_required. */
+const CONFIRM_RULE =
+  '兩段式：有連帶影響時第一次呼叫不會寫入，會回 confirmation_required、影響清單與 impact_hash。必須把每一項原樣告訴使用者，' +
+  '使用者明確同意後才可以帶 confirm=<impact_hash> 再呼叫一次；禁止未經同意自動帶 confirm 重送。If the write has side ' +
+  'effects, the first call changes nothing and returns confirmation_required with the impacts and an impact_hash. Show ' +
+  'every impact to the user verbatim; only after the user agrees call again with the same arguments plus confirm. ' +
+  'Never resend with confirm on your own. A stale confirm returns a fresh list and hash.'
 
 /** How stored amounts work, for the tools that take or show one. */
 const AMOUNT_RULE =
@@ -202,6 +235,49 @@ async function optional<T>(load: () => Promise<T>): Promise<T | undefined> {
     return undefined
   }
 }
+
+function categoryNames(nodes: Category[] | undefined): Names {
+  const names: Names = new Map()
+  const walk = (list: Category[]) =>
+    list.forEach((c) => {
+      names.set(c.id, c.name)
+      walk(c.children ?? [])
+    })
+  walk(nodes ?? [])
+  return names
+}
+
+/** Account, merchant and category names for transaction lines, best-effort. */
+async function transactionNames(client: ZenBillClient) {
+  const [accounts, merchants, categories] = await Promise.all([
+    optional(() => client.listAccounts()),
+    optional(() => client.listMerchants()),
+    optional(() => client.listCategories()),
+  ])
+  return {
+    accountList: accounts ?? [],
+    accounts: new Map((accounts ?? []).map((a) => [a.id, a.name])) as Names,
+    merchants: new Map((merchants ?? []).map((m) => [m.id, m.name])) as Names,
+    categories: categoryNames(categories),
+  }
+}
+
+/**
+ * Runs a write that may come back as confirmation_required, turning that into
+ * a normal reply (nothing failed: the write waits for the user).
+ */
+async function confirmable(retry: string, write: () => Promise<string>): Promise<string> {
+  try {
+    return await write()
+  } catch (error) {
+    if (error instanceof ConfirmationRequiredError) return formatConfirmationRequired(error, retry)
+    throw error
+  }
+}
+
+const DEFERRED_REMINDER =
+  '提醒：這筆仍標著「延到下期」（billing_period_deferred），會算在下一期帳單；修改不會清除這個標記。' +
+  '若不該延到下期，用 set_billing_deferred（deferred: false）清除。'
 
 /**
  * 權益 names for transactions that carry a 指定權益 — fetched only when one
@@ -521,7 +597,7 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
   server.tool(
     'list_wallets',
     '列出行動支付（Apple Pay、全支付・PayPay…）。List the user\'s 行動支付 (wallets): the payment instruments a ' +
-      'transaction can go through, for wallet_id on create_expense / update_agent_expense. A "〇〇・PayPay" entry ' +
+      'transaction can go through, for wallet_id on create_expense / update_transaction. A "〇〇・PayPay" entry ' +
       'is that app scanning a PayPay code and is separate from the app itself. The list is managed by the user; ' +
       'agents cannot add or delete wallets. Read-only.',
     {},
@@ -558,7 +634,7 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
   server.tool(
     'list_categories',
     '列出支出分類樹。List the expense category tree (parent, then indented children). Prefer a child category; ' +
-      'use the merchant\'s default category when it has one.',
+      'use the merchant\'s default category when it has one. include_income adds INCOME categories (for create_card_income).',
     {
       include_income: z.boolean().optional().describe('Also list INCOME categories (default false)'),
     },
@@ -677,64 +753,354 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
       }),
   )
 
+  const updateShape = {
+    transaction_id: z.string().describe('Transaction UUID (list_transactions / create_expense)'),
+    account_id: z.string().optional().describe('Move it to another account'),
+    date: dateParam('New day').optional(),
+    amount: z.number().positive().optional().describe('New stored amount in the account\'s currency'),
+    category_id: z.string().optional().describe('Category UUID'),
+    merchant_id: z.string().optional().describe('Merchant UUID'),
+    wallet_id: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('行動支付 UUID from list_wallets; null clears it (paid by physical card / cash); omit to keep'),
+    note: z.string().optional().describe('New note ("" empties it)'),
+    original_amount: z.number().positive().optional(),
+    original_currency: z.string().optional(),
+    exchange_rate: z.number().positive().optional(),
+    country_override: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('ISO 3166-1 alpha-2; null or "" clears the override'),
+    benefit_id: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('指定權益 UUID (list_benefit_sets; 依消費當天 權益組 only); null clears it; omit to keep'),
+  }
+
+  const updateTransaction = async ({
+    transaction_id,
+    date,
+    ...fields
+  }: { transaction_id: string; date?: string } & UpdatePersonalExpenseBody) =>
+    reply(async () => {
+      const body: UpdatePersonalExpenseBody = { ...fields, ...(date ? { occurred_at: occurredAt(date) } : {}) }
+      if (Object.keys(body).length === 0) return 'Nothing to change: pass at least one field.'
+      const tx = await client.updateTransaction(transaction_id, body)
+      const [account, benefits] = await Promise.all([
+        optional(() => client.getAccount(tx.account_id)),
+        benefitNamesFor(client, [tx]),
+      ])
+      return [
+        `Updated ${formatTransaction(tx, account?.currency, benefits)}`,
+        account ? `Account ${account.name}: balance now ${account.balance} ${account.currency}` : '',
+        tx.billing_period_deferred ? DEFERRED_REMINDER : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    })
+
+  const UPDATE_DESCRIPTION =
+    '修改交易（直接寫入，不需確認）。' +
+    RECONCILE_LIMIT +
+    ' Change a transaction; omitted fields stay as they are. Same side effects as the app: the balance follows, ' +
+    'a 延到下期 mark is NOT cleared (the reply reminds you when the row is still deferred — clear it with ' +
+    'set_billing_deferred), and changing the amount of a row that belongs to a shared expense does NOT change ' +
+    'the shared split. Tell the user these before writing when they apply. ' +
+    AMOUNT_RULE +
+    ' ' +
+    WALLET_RULE
+
+  server.tool('update_transaction', UPDATE_DESCRIPTION, updateShape, updateTransaction)
   server.tool(
     'update_agent_expense',
-    '修改 agent 自己建的支出。' +
-      AGENT_WRITE_LIMIT +
-      ' Change an expense this agent created; omitted fields stay as they are. The type cannot change. ' +
-      AMOUNT_RULE +
-      ' ' +
-      WALLET_RULE,
+    '舊名，請改用 update_transaction（同一個工具）。Deprecated alias of update_transaction — prefer update_transaction. ' +
+      UPDATE_DESCRIPTION,
+    updateShape,
+    updateTransaction,
+  )
+
+  const deleteShape = {
+    transaction_id: z.string().describe('Transaction UUID (list_transactions / create_expense)'),
+    confirm: z
+      .string()
+      .optional()
+      .describe(
+        'impact_hash from a previous confirmation_required — ONLY after the user saw the impacts and agreed. Never set it on your own.',
+      ),
+  }
+
+  const deleteTransaction = async ({ transaction_id, confirm }: { transaction_id: string; confirm?: string }) =>
+    reply(() =>
+      confirmable(`delete_transaction with transaction_id "${transaction_id}"`, async () => {
+        await client.deleteTransaction(transaction_id, confirm)
+        return `Deleted ${transaction_id}; the account balance is restored.` + (confirm ? ' The confirmed side effects were applied.' : '')
+      }),
+    )
+
+  const DELETE_DESCRIPTION =
+    '刪除交易（餘額還原）。' +
+    RECONCILE_LIMIT +
+    ' Delete a transaction; the balance is restored. Side effects are the same as in the app: a row that belongs ' +
+    'to a shared expense deletes that shared expense too (settled or not; the Sheet row disappears and the partner ' +
+    'is notified), a row used as a settlement payment clears that settled state, and a linked invoice stays and ' +
+    'becomes unrecorded again. ' +
+    CONFIRM_RULE
+
+  server.tool('delete_transaction', DELETE_DESCRIPTION, deleteShape, deleteTransaction)
+  server.tool(
+    'delete_agent_expense',
+    '舊名，請改用 delete_transaction（同一個工具）。Deprecated alias of delete_transaction — prefer delete_transaction. ' +
+      DELETE_DESCRIPTION,
+    deleteShape,
+    deleteTransaction,
+  )
+
+  // --- Reconcile (transaction:read / transaction:reconcile, ADR 0007) ---
+
+  server.tool(
+    'list_transactions',
+    '列出一個帳戶的交易（對帳用）。List one account\'s transactions for reconciling: cycle_end (a credit card\'s ' +
+      'billing cycle, the same rows as the app\'s 本期 — 延到下期 aware) or from + to (a plain date range, both ' +
+      'required). Includes TRANSFERs into the account, shown as 轉入 (a card\'s payments). Each line marks 發票, ' +
+      '共同支出〈帳本〉, 延到下期 and agent 建立／agent 修改; the reply ends with counts and totals per type. Fetches ' +
+      'up to 20 pages of 100 and says so when truncated. Needs transaction:read. Read-only.',
     {
-      transaction_id: z.string().describe('Transaction UUID returned by create_expense'),
-      account_id: z.string().optional().describe('Move it to another account'),
-      date: dateParam('New day').optional(),
-      amount: z.number().positive().optional().describe('New stored amount in the account\'s currency'),
-      category_id: z.string().optional().describe('Category UUID'),
-      merchant_id: z.string().optional().describe('Merchant UUID'),
-      wallet_id: z
-        .string()
-        .nullable()
-        .optional()
-        .describe('行動支付 UUID from list_wallets; null clears it (paid by physical card / cash); omit to keep'),
-      note: z.string().optional().describe('New note ("" empties it)'),
-      original_amount: z.number().positive().optional(),
-      original_currency: z.string().optional(),
-      exchange_rate: z.number().positive().optional(),
-      country_override: z
-        .string()
-        .nullable()
-        .optional()
-        .describe('ISO 3166-1 alpha-2; null or "" clears the override'),
+      account_id: z.string().describe('Account UUID from list_accounts'),
+      cycle_end: dateParam('Billing cycle end (a closing date of this credit card); instead of from/to').optional(),
+      from: dateParam('Range start (inclusive); requires to').optional(),
+      to: dateParam('Range end (inclusive); requires from').optional(),
+      type: z.enum(['EXPENSE', 'INCOME', 'TRANSFER']).optional().describe('Only this type'),
     },
-    async ({ transaction_id, date, ...fields }) =>
+    async ({ account_id, cycle_end, from, to, type }) =>
       reply(async () => {
-        const body = { ...fields, ...(date ? { occurred_at: occurredAt(date) } : {}) }
-        if (Object.keys(body).length === 0) return 'Nothing to change: pass at least one field.'
-        const tx = await client.updatePersonalExpense(transaction_id, body)
-        const [account, benefits] = await Promise.all([
-          optional(() => client.getAccount(tx.account_id)),
-          benefitNamesFor(client, [tx]),
+        if (cycle_end && (from || to)) return 'Use either cycle_end or from + to, not both.'
+        if ((from == null) !== (to == null)) return 'from and to must be given together (one alone is ignored by the API).'
+        if (!cycle_end && !from) return 'Give cycle_end, or both from and to.'
+        if (from && to && from > to) return 'from must not be after to.'
+        const [result, names] = await Promise.all([
+          client.listTransactions({ account_id, cycle_end, start_date: from, end_date: to, type }),
+          transactionNames(client),
         ])
+        const account = names.accountList.find((a) => a.id === account_id)
+        const benefits = await benefitNamesFor(client, result.rows)
+        return formatTransactionList(result, {
+          accountId: account_id,
+          currency: account?.currency ?? result.rows.find((r) => r.account?.currency)?.account?.currency,
+          accounts: names.accounts,
+          merchants: names.merchants,
+          categories: names.categories,
+          benefits,
+          cycle: !!cycle_end,
+          accountLabel: account ? `${account.name} (${account_id})` : account_id,
+          rangeLabel: cycle_end ? `本期 cycle_end ${cycle_end}` : `${from}~${to}`,
+          typeFilter: type,
+        })
+      }),
+  )
+
+  server.tool(
+    'get_transaction',
+    '讀一筆交易的完整資料，含權益判定來源與所屬共同支出。Read one transaction: amounts, merchant, category, 行動支付, ' +
+      'the resolved 權益 with its source (手動指定 / 依切換紀錄 / 當月權益), the shared expense it belongs to (settled ' +
+      'or not), invoice, 延到下期 and who created / last changed it. Needs transaction:read. Read-only.',
+    { transaction_id: z.string().describe('Transaction UUID') },
+    async ({ transaction_id }) =>
+      reply(async () => {
+        const [tx, names] = await Promise.all([client.getTransaction(transaction_id), transactionNames(client)])
+        const account = names.accountList.find((a) => a.id === tx.account_id)
+        const benefits = await benefitNamesFor(client, [tx])
+        const lines = [
+          formatReconcileRow(tx, {
+            accountId: tx.account_id,
+            currency: account?.currency,
+            accounts: names.accounts,
+            merchants: names.merchants,
+            categories: names.categories,
+            benefits,
+          }),
+          `  account: ${account ? `${account.name} (${tx.account_id})` : tx.account_id}`,
+        ]
+        const linked = tx.linked_shared_expense
+        if (linked) {
+          lines.push(
+            `  共同支出：〈${linked.ledger_name}〉明細 ${linked.id}（${linked.settled ? '已結清' : '未結清'}）— ` +
+              '刪除這筆會一併刪除該分帳明細；改金額不會同步分攤',
+          )
+        } else if (tx.shared_expense) {
+          lines.push(`  共同支出：〈${tx.shared_expense.ledger_name}〉明細 ${tx.shared_expense.expense_id}`)
+        }
+        if (tx.invoice_id) lines.push(`  發票：${tx.invoice_id}（綁定發票只能在 App 改）`)
+        lines.push(`  延到下期：${tx.billing_period_deferred ? '是' : '否'}`)
+        lines.push(
+          `  created_by ${tx.created_by_actor}` + (tx.updated_by_actor ? `, last updated_by ${tx.updated_by_actor}` : ''),
+        )
+        return lines.join('\n')
+      }),
+  )
+
+  server.tool(
+    'set_billing_deferred',
+    '標記或清除「延到下期」。Mark transactions 延到下期 (counted in the next billing cycle) or clear the mark ' +
+      '(deferred: false) — e.g. a charge the bank posted after the closing day. Only the user\'s own transactions ' +
+      'change; other ids are skipped, and the reply says how many of the requested changed. Needs transaction:reconcile (elevated).',
+    {
+      transaction_ids: z.array(z.string()).min(1).max(200).describe('Transaction UUIDs'),
+      deferred: z.boolean().describe('true = 延到下期; false = clear it'),
+    },
+    async ({ transaction_ids, deferred }) =>
+      reply(async () => {
+        const { updated_count } = await client.setBillingDeferred(transaction_ids, deferred)
+        const what = deferred ? 'marked 延到下期' : 'cleared 延到下期'
+        const skipped = transaction_ids.length - updated_count
         return (
-          `Updated ${formatTransaction(tx, account?.currency, benefits)}` +
-          (account ? `\nAccount ${account.name}: balance now ${account.balance} ${account.currency}` : '')
+          `${updated_count} of ${transaction_ids.length} transaction(s) ${what}.` +
+          (skipped > 0 ? ` ${skipped} skipped: not found or not the user's (the API does not say which).` : '')
         )
       }),
   )
 
   server.tool(
-    'delete_agent_expense',
-    '刪除 agent 自己建的支出（餘額會還原）。' +
-      AGENT_WRITE_LIMIT +
-      ' Delete an expense this agent created — for undoing a mistaken entry; the balance is restored. ' +
-      'Expenses that are part of a shared expense are refused.',
-    { transaction_id: z.string().describe('Transaction UUID returned by create_expense') },
-    async ({ transaction_id }) =>
+    'create_card_income',
+    '記一筆信用卡回饋收入（INCOME）。Record a credit card 回饋 / cashback as INCOME on a CREDIT account — the only ' +
+      'INCOME an agent may create. category_id must be an INCOME category (list_categories include_income). Other ' +
+      'account types are refused (403); wallet, transfer target and invoice cannot be set. The balance moves with ' +
+      'it. Needs transaction:reconcile (elevated). Only call after the user confirmed the entry.',
+    {
+      account_id: z.string().describe('CREDIT account UUID from list_accounts'),
+      date: dateParam('Day the 回饋 was credited'),
+      amount: z.number().positive().describe('Stored amount in the account\'s currency'),
+      category_id: z.string().describe('INCOME category UUID (list_categories include_income: true)'),
+      merchant_id: z.string().optional().describe('Merchant UUID, if the 回饋 is tied to one'),
+      note: z.string().optional().describe('e.g. 「11 月刷卡回饋」'),
+    },
+    async ({ date, ...fields }) =>
       reply(async () => {
-        await client.deletePersonalExpense(transaction_id)
-        return `Deleted ${transaction_id}.`
+        const tx = await client.createCardIncome({ ...fields, occurred_at: occurredAt(date) })
+        const account = await optional(() => client.getAccount(tx.account_id))
+        return [
+          `Recorded ${formatReconcileRow(tx, { accountId: tx.account_id, currency: account?.currency })}`,
+          account ? `Account ${account.name}: balance now ${account.balance} ${account.currency}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
       }),
+  )
+
+  server.tool(
+    'mark_reward_plan',
+    '對交易做回饋方案「計入／不計入」標記，或清除標記。Mark a transaction as counted (included) or not counted ' +
+      '(excluded) in a reward plan, or clear the mark so the plan\'s own rule decides again. reward:mark covers ' +
+      'agent-created transactions; transaction:reconcile (elevated) also the user\'s own.',
+    {
+      plan_id: z.string().describe('Reward plan UUID from list_reward_plans / list_reward_progress'),
+      transaction_id: z.string().describe('Transaction UUID'),
+      mark: z.enum(['included', 'excluded', 'clear']).describe('included = 計入, excluded = 不計入, clear = 清除標記'),
+    },
+    async ({ plan_id, transaction_id, mark }) =>
+      reply(async () => {
+        if (mark === 'clear') {
+          await client.clearRewardMark(plan_id, transaction_id)
+          return `Cleared the mark (清除標記) on ${transaction_id} for plan ${plan_id}; the plan's own rule applies again.`
+        }
+        await client.setRewardMark(plan_id, transaction_id, mark === 'included')
+        return `Marked ${transaction_id} as ${mark === 'included' ? 'counted (計入)' : 'not counted (不計入)'} in plan ${plan_id}.`
+      }),
+  )
+
+  // --- Credit card statements (statement:read / statement:write, ADR 0007) ---
+
+  const accountNameMap = async (): Promise<Names> =>
+    new Map(((await optional(() => client.listAccounts())) ?? []).map((a) => [a.id, a.name]))
+
+  server.tool(
+    'get_statement',
+    '查信用卡某一期帳單：應繳、預估、差額、已繳。Read a credit card billing cycle: dates, due date, amount_due ' +
+      '(from the saved statement, else the estimate), estimated_amount_due = cycle_net + carryover, diff (statement − ' +
+      'estimate), amount_paid, remaining, and the saved statement with its source (manual / skill / agent). Give ' +
+      'cycle_end, or latest_closed: true for the most recent closed cycle. Needs statement:read. Read-only.',
+    {
+      account_id: z.string().describe('Credit card account UUID from list_accounts'),
+      cycle_end: dateParam('Cycle end (a closing date of the card)').optional(),
+      latest_closed: z.boolean().optional().describe('true = the most recent closed cycle'),
+    },
+    async ({ account_id, cycle_end, latest_closed }) =>
+      reply(async () => {
+        if (cycle_end && latest_closed) return 'Give either cycle_end or latest_closed, not both.'
+        if (!cycle_end && !latest_closed) return 'Give cycle_end, or latest_closed: true.'
+        const [view, names] = await Promise.all([
+          cycle_end ? client.getStatement(account_id, cycle_end) : client.getLatestClosedStatement(account_id),
+          accountNameMap(),
+        ])
+        return formatStatementView(view, names.get(view.account_id))
+      }),
+  )
+
+  const statementRow = z.object({
+    account_id: z.string().describe('Credit card account UUID'),
+    cycle_end: dateParam('Cycle end: a closing date of that card'),
+    amount_due: z.number().describe('本期應繳總額 from the bank statement'),
+    minimum_due: z.number().optional().describe('最低應繳'),
+    due_date: dateParam('繳款截止日; required when the card has no payment due day set').optional(),
+    statement_date: dateParam('帳單日 printed on the statement').optional(),
+    previous_balance: z.number().optional().describe('上期應繳'),
+    payments_credited: z.number().optional().describe('已繳／入帳的繳款'),
+    new_charges: z.number().optional().describe('本期新增消費'),
+    note: z.string().optional(),
+  })
+
+  server.tool(
+    'save_statements',
+    '存一到多張信用卡帳單（全有或全無）。Save 1–50 credit card statements in one all-or-nothing write; each row ' +
+      'REPLACES that card\'s statement for the cycle (omitted fields are cleared). Does not touch balances. A bad row ' +
+      'fails the whole batch (400 names the row). Overwriting an agent / skill statement needs no confirmation; ' +
+      'overwriting a MANUAL one does. ' +
+      CONFIRM_RULE +
+      ' dry_run: true validates everything (confirmation included) and writes nothing. idempotency_key (a UUID, new ' +
+      'per import) creates one 「信用卡帳單已更新」notification for the batch, never twice for the same key. The ' +
+      'reply shows each row\'s amount_due vs estimated_amount_due and the diff. Needs statement:write (elevated).',
+    {
+      statements: z.array(statementRow).min(1).max(50),
+      dry_run: z.boolean().optional().describe('Validate only, write nothing'),
+      confirm: z
+        .string()
+        .optional()
+        .describe('impact_hash from a previous confirmation_required — ONLY after the user agreed. Never set it on your own.'),
+      idempotency_key: z.string().uuid().optional().describe('UUID for this import; enables the notification'),
+    },
+    async ({ statements, dry_run, confirm, idempotency_key }) =>
+      reply(() =>
+        confirmable('save_statements with the same statements (and dry_run / idempotency_key)', async () => {
+          const result = await client.saveStatements(statements as StatementRow[], { dry_run, confirm, idempotency_key })
+          return formatSaveStatementsResult(result, await accountNameMap())
+        }),
+      ),
+  )
+
+  server.tool(
+    'delete_statement',
+    '刪除信用卡某一期帳單（不影響餘額）。Delete a card\'s statement for one cycle; balances are untouched and a cycle ' +
+      'without a statement also succeeds. Deleting a MANUAL statement needs confirmation. ' +
+      CONFIRM_RULE +
+      ' Needs statement:write (elevated).',
+    {
+      account_id: z.string().describe('Credit card account UUID'),
+      cycle_end: dateParam('Cycle end'),
+      confirm: z
+        .string()
+        .optional()
+        .describe('impact_hash from a previous confirmation_required — ONLY after the user agreed. Never set it on your own.'),
+    },
+    async ({ account_id, cycle_end, confirm }) =>
+      reply(() =>
+        confirmable(`delete_statement with account_id "${account_id}" and cycle_end "${cycle_end}"`, async () => {
+          await client.deleteStatement(account_id, cycle_end, confirm)
+          return `Deleted the statement of ${account_id} for cycle ${cycle_end} (a cycle without one also reports success).`
+        }),
+      ),
   )
 
   // --- Reward plans ---
