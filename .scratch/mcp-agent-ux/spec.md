@@ -22,8 +22,8 @@ Muse App 不會把 MCP 工具變成原生 function，它讀 `tools/list` 的 sch
 
 - [x] backend：`TestOAuth_Refresh_*`、`TestRouter_OAuth_*` 通過；golangci-lint `--new-from-rev=master` 無新問題
 - [x] mcp-server：`pnpm test` 88 個通過（含 `test/agentUx.test.mjs` 7 個）；`pnpm typecheck` 通過
-- [ ] dev：`zenbill-dev` 的 `tools/list` 看得到 annotations，initialize 有 instructions
-- [ ] dev：瀏覽器打開 client_id 錯誤的授權網址，看到錯誤頁；`curl` 拿到 JSON
+- [x] dev：`zenbill-dev` 經 OAuth 連線拿到 instructions；dev 容器的 build 列出 40 個工具都有 annotations、唯讀 18 個、destructive 6 個；唯讀查詢正常（2026-12-18）
+- [x] dev：client_id 錯誤的授權網址，瀏覽器拿到中文錯誤頁、程式呼叫拿到 JSON，皆為 400 且不導回（2026-12-18）
 - [ ] prod 部署後重做上面兩項，並確認 Muse 的唯讀查詢仍正常
 
 ## 不做
