@@ -134,7 +134,7 @@ export interface ListContext extends RowContext {
 
 /** The whole list_transactions reply: header, one line per row, totals. */
 export function formatTransactionList(
-  result: { rows: Transaction[]; total: number; truncated: boolean },
+  result: { rows: Transaction[]; total: number; truncated: boolean; timedOut?: boolean },
   ctx: ListContext,
 ): string {
   const { rows } = result
@@ -149,7 +149,8 @@ export function formatTransactionList(
 
   if (result.truncated) {
     lines.push(
-      `⚠ 已截斷（truncated）：只列出 ${rows.length} / ${result.total} 筆（每頁 100 筆、最多 20 頁）。` +
+      `⚠ 已截斷（truncated）：只列出 ${rows.length} / ${result.total} 筆` +
+        (result.timedOut ? '（查詢超過 30 秒時間上限）。' : '（每頁 100 筆、最多 20 頁）。') +
         '合計只涵蓋列出的交易；請縮小日期區間或加上 type 再查。',
     )
   }

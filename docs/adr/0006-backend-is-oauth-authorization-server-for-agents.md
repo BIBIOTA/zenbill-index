@@ -19,3 +19,9 @@
 - 開放 DCR 之後，主要威脅變成 consent 釣魚。對策都放在 consent 頁和通知上：大字顯示 redirect 網域、陌生 client 警示、寫入權限二次確認、每次重新登入、授權後推播。改 consent 流程時不能拿掉其中任何一項。
 - `zbat_` 靜態 token 繼續並存，stdio 版 MCP 也照常可用；「已授權的 agent」清單同時列出兩種 token。
 - dev 的 AS 跟 prod 跑同一份程式碼，只有登入方式不同；dev 登入由環境變數鎖定，不能在 prod 開啟。
+
+## 修訂（2026-12-18）：refresh token 重用的寬限期
+
+原本「舊的 refresh token 被重用就整個授權作廢」改成：**輪換後 60 秒內**再出現的舊 token（`OAuthRefreshReuseGrace`）視為 client 自己同時送了兩個 refresh，回 `invalid_grant`，但**不撤銷授權、不發通知**；超過 60 秒才當成 token 被偷，照原規則撤銷並通知。
+
+原因：Muse App 的 custom connector 由 Meta 的憑證服務代管 token，它會不會同時送兩個 refresh，我們無法控制，也查不到文件。照原規則，只要撞上一次就得讓使用者重跑授權。60 秒內的重用，被偷的可能性很低；如果真的被偷，攻擊者也只是拿到一次 `invalid_grant`，換不到新 token。搶輸的那個請求仍然會失敗一次，因為 DB 只存 hash，無法把同一組新 token 再發一次。

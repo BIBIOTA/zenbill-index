@@ -64,6 +64,10 @@ ZenBill 的 remote MCP 走 Streamable HTTP，網址是 **`https://zenmcp.bibiota
 
 授權頁每一項 scope 都可以取消勾選；被取消的工具不會消失，呼叫時回 `insufficient_scope: missing required scope: ...`。撤銷授權在 web 或 App 設定頁的「已授權的 agent」。
 
+token 的期限：access token 1 小時；refresh token 30 天，每次 refresh 都換新並重新計算 30 天。舊的 refresh token 在換新後 **60 秒內**又被拿來用，只回 `invalid_grant`，授權保留（client 同時送了兩個 refresh 的情況）；超過 60 秒才當作 token 被偷，整筆授權作廢並通知使用者。
+
+授權網址有問題、ZenBill 不能把瀏覽器導回 client 時（client_id 不存在、redirect_uri 和註冊時不同），瀏覽器會看到一頁中文說明；程式呼叫則照 OAuth 規格回 JSON。
+
 ### Claude Code
 
 ```bash
@@ -150,7 +154,7 @@ Muse App 沒有「貼 MCP 網址」的設定頁，要由 Muse 在對話裡建立
 注意事項：
 
 - **User-Agent 不限。** `zenmcp.bibiota.com` 已在 Cloudflare 關掉 Browser Integrity Check，`Python-urllib` 之類的預設 UA 也能連。但直連 `zenapi.bibiota.com`（例如 stdio 備援）時仍會被擋成 HTTP 403（error code 1010），那邊請設自己的 UA。
-- **單次請求 45 秒逾時**（Muse 的 client template）。整批存帳單請分批。
+- **單次請求 45 秒逾時**（Muse 的 client template）。server 這邊每次 API 請求最多等 20 秒，多頁查詢 30 秒後就停並標「已截斷」，所以一定會在 45 秒內回應。整批存帳單請分批。
 - **刪除有連帶影響時會回 `confirmation_required`**，要把影響告訴使用者，同意後才帶 `confirm` 重送，見「錯誤訊息」。
 - 之後要加寫入 scope：在 Muse 重新連線，授權頁勾選要加的 scope。
 
@@ -283,6 +287,19 @@ pnpm --filter @zenbill/mcp-server build
 
 ## 工具
 
+initialize 會回傳 server `instructions`（`src/instructions.ts`）：工具分組與各自需要的 scope、常見流程、跨工具規則。沒有 ZenBill skill 可讀的 client（例如 Muse App）靠這段和各工具的說明理解怎麼用。
+
+每個工具都帶 MCP annotations（`src/toolAnnotations.ts`，新工具沒列在表上就無法註冊）：
+
+| 類別 | 工具 | hint |
+|---|---|---|
+| 唯讀（18 個） | `list_*`、`get_*`、`find_similar_transactions` | `readOnlyHint` |
+| 新增 | `create_*` | 三個 hint 都是 false |
+| 修改，重複執行結果相同 | `update_*`、`set_billing_deferred`、`mark_reward_plan`、`record_benefit_switch` | `idempotentHint` |
+| 刪除或覆蓋 | `delete_*`、`save_statements` | `destructiveHint`、`idempotentHint` |
+
+全部都是 `openWorldHint: false`，並附中文 `title`。annotations 只是給 client 的提示（例如 Muse Code 遇到 `readOnlyHint` 的工具不跳確認），**權限仍由 backend 的 scope 決定**。
+
 | 工具 | 用途 |
 |---|---|
 | `list_shared_ledgers` | 列出帳本，取得後續工具需要的 `ledger_id` |
@@ -380,6 +397,8 @@ partner 會看到資料從 Sheet 上消失，而那既不是他本人的操作�
 401（憑證失效）與 403（不被允許）刻意分開——前者要換 token 或重新授權，後者換 token 沒有用（`insufficient_scope` 除外：重新授權時勾選該 scope）。
 
 ## 實作註記
+
+- **逾時**：每次 API 請求最多 20 秒（`REQUEST_TIMEOUT_MS`）。`list_transactions`、`list_shared_expenses` 這類多頁查詢，30 秒（`WALK_BUDGET_MS`）後不再抓新頁，單頁最晚在 40 秒截止；第 2 頁之後逾時就回傳已取得的資料並標「已截斷（查詢超過 30 秒時間上限）」，第 1 頁逾時才回錯誤。寫入逾時的錯誤會提醒「可能已寫入，先查再重試」。上限是配合 Muse 的 45 秒逾時。
 
 - **`list_transactions` 在此端分頁**：每頁 100 筆、最多 20 頁（2000 筆），超過時回應寫明「已截斷」與總筆數，合計只涵蓋列出的交易。`from`／`to` 必須成對，因為 API 只收到其中一個時會默默忽略。
 - **`confirmation_required` 以一般結果回傳**（不是 `isError`）：沒有失敗，寫入在等使用者同意。工具從不自己帶 `confirm` 重送。

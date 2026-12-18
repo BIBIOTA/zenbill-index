@@ -201,8 +201,17 @@ export interface TransactionListResult {
   rows: Transaction[]
   /** Rows the API reports in total. */
   total: number
-  /** True when listTransactions stopped at its page limit before reaching total. */
+  /** True when listTransactions stopped (page limit or time budget) before reaching total. */
   truncated: boolean
+  /** True when it stopped because the time budget ran out. */
+  timedOut?: boolean
+}
+
+/** listExpenses' result: the rows, and whether the walk stopped early. */
+export interface SharedExpenseListResult {
+  expenses: SharedExpense[]
+  /** True when the time budget ran out before the range was fully walked. */
+  timedOut: boolean
 }
 
 /** Body of POST /transactions for a credit card 回饋 (transaction:reconcile). */
@@ -576,6 +585,9 @@ interface ApiEnvelope<T> {
  * token, while a refusal needs a different action entirely.
  */
 export class ZenBillApiError extends Error {
+  /** Set when the request ran out of time rather than failing. */
+  timedOut = false
+
   constructor(
     readonly status: number,
     message: string,
@@ -605,6 +617,26 @@ export class ConfirmationRequiredError extends ZenBillApiError {
 const MAX_PAGES = 20
 const PAGE_SIZE = 100
 
+/*
+ * Time limits. Some MCP clients give up on a tool call after 45 s (Muse's
+ * custom connector), and an answer after that is lost. One API request may
+ * take at most REQUEST_TIMEOUT_MS; a multi-page walk stops starting new pages
+ * once WALK_BUDGET_MS has passed and reports what it has as truncated. The
+ * worst case is a page started just before the budget ran out:
+ * WALK_BUDGET_MS + REQUEST_TIMEOUT_MS would exceed 45 s, so a page started
+ * late gets only the time left until WALK_HARD_LIMIT_MS.
+ */
+export const REQUEST_TIMEOUT_MS = 20_000
+export const WALK_BUDGET_MS = 30_000
+const WALK_HARD_LIMIT_MS = 40_000
+
+export interface ClientTimeouts {
+  requestTimeoutMs?: number
+  walkBudgetMs?: number
+  walkHardLimitMs?: number
+}
+
+
 /**
  * Reduces an API date to its calendar day.
  *
@@ -617,10 +649,19 @@ export function dayOf(apiDate: string): string {
 }
 
 export class ZenBillClient {
+  private readonly requestTimeoutMs: number
+  private readonly walkBudgetMs: number
+  private readonly walkHardLimitMs: number
+
   constructor(
     private readonly baseUrl: string,
     private readonly token: string,
-  ) {}
+    timeouts: ClientTimeouts = {},
+  ) {
+    this.requestTimeoutMs = timeouts.requestTimeoutMs ?? REQUEST_TIMEOUT_MS
+    this.walkBudgetMs = timeouts.walkBudgetMs ?? WALK_BUDGET_MS
+    this.walkHardLimitMs = timeouts.walkHardLimitMs ?? WALK_HARD_LIMIT_MS
+  }
 
   async listLedgers(): Promise<SharedLedger[]> {
     return this.request<SharedLedger[]>('GET', '/shared-ledgers')
@@ -640,15 +681,33 @@ export class ZenBillClient {
   async listExpenses(
     ledgerId: string,
     opts: { from?: string; to?: string; limit?: number } = {},
-  ): Promise<SharedExpense[]> {
+  ): Promise<SharedExpenseListResult> {
     const collected: SharedExpense[] = []
     const limit = opts.limit ?? 50
+    const walk = this.startWalk()
+    let timedOut = false
 
     for (let page = 1; page <= MAX_PAGES; page++) {
-      const batch = await this.request<SharedExpense[]>(
-        'GET',
-        `/shared-ledgers/${ledgerId}/expenses?page=${page}&page_size=${PAGE_SIZE}`,
-      )
+      if (page > 1 && walk.overBudget()) {
+        timedOut = true
+        break
+      }
+      let batch: SharedExpense[]
+      try {
+        batch = await this.request<SharedExpense[]>(
+          'GET',
+          `/shared-ledgers/${ledgerId}/expenses?page=${page}&page_size=${PAGE_SIZE}`,
+          undefined,
+          walk.timeLeft(),
+        )
+      } catch (err) {
+        // A later page that runs out of time: keep what we have, marked truncated.
+        if (page > 1 && err instanceof ZenBillApiError && err.timedOut) {
+          timedOut = true
+          break
+        }
+        throw err
+      }
       if (batch.length === 0) break
 
       for (const expense of batch) {
@@ -664,7 +723,7 @@ export class ZenBillClient {
       if (opts.from && batch.every((e) => dayOf(e.date) < opts.from!)) break
     }
 
-    return collected.slice(0, limit)
+    return { expenses: collected.slice(0, limit), timedOut }
   }
 
   async createExpense(args: CreateExpenseArgs): Promise<SharedExpense> {
@@ -744,7 +803,13 @@ export class ZenBillClient {
     const rows: Transaction[] = []
     let total = 0
     let pages = 0
+    let timedOut = false
+    const walk = this.startWalk()
     for (let page = 1; page <= MAX_PAGES; page++) {
+      if (page > 1 && walk.overBudget()) {
+        timedOut = true
+        break
+      }
       const query = new URLSearchParams({ account_id: q.account_id })
       if (q.cycle_end) query.set('cycle_end', q.cycle_end)
       if (q.start_date) query.set('start_date', q.start_date)
@@ -752,14 +817,30 @@ export class ZenBillClient {
       if (q.type) query.set('type', q.type)
       query.set('page', String(page))
       query.set('page_size', String(PAGE_SIZE))
-      const envelope = await this.requestEnvelope<Transaction[] | null>('GET', `/transactions?${query}`)
+      let envelope: Partial<ApiEnvelope<Transaction[] | null>>
+      try {
+        envelope = await this.requestEnvelope<Transaction[] | null>(
+          'GET',
+          `/transactions?${query}`,
+          undefined,
+          walk.timeLeft(),
+        )
+      } catch (err) {
+        // A later page that runs out of time: keep what we have, marked truncated.
+        if (page > 1 && err instanceof ZenBillApiError && err.timedOut) {
+          timedOut = true
+          break
+        }
+        throw err
+      }
       const batch = envelope.data ?? []
       rows.push(...batch)
       total = envelope.pagination?.total ?? rows.length
       pages = envelope.pagination?.total_pages ?? page
       if (batch.length < PAGE_SIZE || page >= pages) break
     }
-    return { rows, total, truncated: rows.length < total }
+    const truncated = rows.length < total
+    return truncated && timedOut ? { rows, total, truncated, timedOut } : { rows, total, truncated }
   }
 
   /** One transaction with its resolved 權益 and linked shared expense. */
@@ -932,12 +1013,32 @@ export class ZenBillClient {
     await this.request<null>('DELETE', `/reward-plans/${planId}/marks/${transactionId}`)
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    return (await this.requestEnvelope<T>(method, path, body)).data as T
+  /**
+   * Tracks a multi-page walk: no new page once walkBudgetMs has passed, and a
+   * page gets at most the time left until walkHardLimitMs.
+   */
+  private startWalk() {
+    const started = Date.now()
+    const elapsed = () => Date.now() - started
+    return {
+      overBudget: () => elapsed() >= this.walkBudgetMs,
+      timeLeft: () => Math.max(1, Math.min(this.requestTimeoutMs, this.walkHardLimitMs - elapsed())),
+    }
   }
 
-  private async requestEnvelope<T>(method: string, path: string, body?: unknown): Promise<Partial<ApiEnvelope<T>>> {
+  private async request<T>(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<T> {
+    return (await this.requestEnvelope<T>(method, path, body, timeoutMs)).data as T
+  }
+
+  private async requestEnvelope<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    timeoutMs: number = this.requestTimeoutMs,
+  ): Promise<Partial<ApiEnvelope<T>>> {
+    const signal = AbortSignal.timeout(timeoutMs)
     let response: Response
+    let raw: string
     try {
       response = await fetch(`${this.baseUrl}${path}`, {
         method,
@@ -946,15 +1047,17 @@ export class ZenBillClient {
           'Content-Type': 'application/json',
         },
         body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
       })
+      raw = await response.text()
     } catch (cause) {
+      if (signal.aborted) throw timeoutError(method, path, timeoutMs)
       throw new ZenBillApiError(
         0,
         `Could not reach the ZenBill API at ${this.baseUrl}: ${(cause as Error).message}`,
       )
     }
 
-    const raw = await response.text()
     let envelope: Partial<ApiEnvelope<T>> = {}
     try {
       envelope = raw ? (JSON.parse(raw) as ApiEnvelope<T>) : {}
@@ -979,6 +1082,25 @@ export class ZenBillClient {
 
     return envelope
   }
+}
+
+/**
+ * A request that ran out of time. For a write the outcome is unknown: the API
+ * may have committed it after we stopped waiting, so say to check first.
+ */
+function timeoutError(method: string, path: string, timeoutMs: number): ZenBillApiError {
+  const route = path.split('?')[0]
+  const seconds = Math.round(timeoutMs / 1000)
+  const write = method !== 'GET'
+  const err = new ZenBillApiError(
+    0,
+    `The ZenBill API did not answer ${method} ${route} within ${seconds}s.` +
+      (write
+        ? ' The write may or may not have been saved: check with a list_ or get_ tool before trying again.'
+        : ' Try again, or narrow the request (shorter date range, a type filter).'),
+  )
+  err.timedOut = true
+  return err
 }
 
 function confirmQuery(confirm?: string): string {
