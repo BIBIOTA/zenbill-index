@@ -149,7 +149,7 @@ Muse App 沒有「貼 MCP 網址」的設定頁，要由 Muse 在對話裡建立
 
 注意事項：
 
-- **User-Agent 不能用 Python 預設值。** `Python-urllib/3.x` 會被 Cloudflare 擋成 HTTP 403（不是 401），請設一個自己的 UA，例如 `muse-custom-connector/1`。
+- **User-Agent 不限。** `zenmcp.bibiota.com` 已在 Cloudflare 關掉 Browser Integrity Check，`Python-urllib` 之類的預設 UA 也能連。但直連 `zenapi.bibiota.com`（例如 stdio 備援）時仍會被擋成 HTTP 403（error code 1010），那邊請設自己的 UA。
 - **單次請求 45 秒逾時**（Muse 的 client template）。整批存帳單請分批。
 - **刪除有連帶影響時會回 `confirmation_required`**，要把影響告訴使用者，同意後才帶 `confirm` 重送，見「錯誤訊息」。
 - 之後要加寫入 scope：在 Muse 重新連線，授權頁勾選要加的 scope。
@@ -365,7 +365,7 @@ partner 會看到資料從 Sheet 上消失，而那既不是他本人的操作�
 | 授權時 `{"error":"invalid_client","error_description":"unknown client_id"}` | 授權頁沒出現，直接顯示這段 JSON | client_id 填錯，或把 email 填進了「用戶端編號」。改填 DCR 拿到的 `zbc_…` |
 | 授權時 `invalid_target` | `resource must be https://zenmcp.bibiota.com/mcp` | `resource` 少了 `/mcp` 或多了斜線；不帶也可以 |
 | 授權頁登入後被拒 | 這個 email 不能授權 agent | 不在白名單，找帳本擁有者 |
-| 任何請求都是 HTTP 403、body 是 Cloudflare 頁面 | 被 Cloudflare 擋 | 換掉 `Python-urllib` 之類的預設 User-Agent |
+| HTTP 403、body 是 Cloudflare 的 `error code: 1010` | 被 Browser Integrity Check 擋 | 只有直連 `zenapi.bibiota.com` 會遇到（`zenmcp` 已排除）：換掉 `Python-urllib` 之類的預設 User-Agent |
 | Token 已撤銷／過期（`zbat_`） | 提示重新簽發 | 跑 `agent_token issue` |
 | 缺少 scope | `insufficient_scope: missing required scope: ...`（stdio 版沒有 `insufficient_scope:` 前綴） | 重新授權並勾選該 scope／用正確的 scope 重簽 |
 | 端點不開放給 agent | `not available to agent tokens` | 這件事只能在 App 裡做 |
