@@ -103,6 +103,7 @@ push master 後，`scripts/build-apk.sh` 會自動決定版號，**不要手動�
 root repo（`BIBIOTA/zenbill-index`）是 **public**，連同 git 歷史全世界可讀；而且必須維持 public，因為 APK Release 和 App 內更新都從這裡下載。`backend/`、`frontend/`、`app/` 是 private。
 
 - 寫進 root 的內容一律用**代稱與示意值**：密碼與金鑰寫 `<db-password>`、email 寫 `owner@example.com`、手機寫 `09xxxxxxxx`、卡號寫 `1234 5678 9012 0001`、伴侶叫「Momo」、prod 記錄 ID 寫 `<account-id>`、金額用等比例示意值（保留加減關係）。涵蓋範圍：帳密與 token、手機／條碼／email／身分證／生日、卡號與末四碼、IP 與主機名稱、真實金額／持股／帳本名稱、門市分店。
+- **例外：對外公開的服務網域可以寫真名**：`zenbill.bibiota.com`（web）、`zenapi.bibiota.com`（API）、`zenmcp.bibiota.com`（MCP）。這些網域早已公開（APK 內含、git 歷史有），安全靠 OAuth 和白名單，不靠藏網址；讓 agent 讀 README 就能接上比較重要。內網 IP、tailnet 名稱、dev 主機（`<dev-mcp-host>`）、家用主機名稱和 port 仍然要用代稱。
 - 用 prod 資料寫的報告（debug report、驗收紀錄）：root 放去識別化版本，開頭註明；含真實數字的完整版放 `backend/docs/plans/`。範例：`openspec/changes/debug-tpass-2-green-transport-column/`。
 - 截圖用假資料畫面。hook 不掃圖片，commit 前要親眼確認。
 - 帳單 PDF、網頁快照、Gmail metadata 等工作產物放 scratchpad 或 `tmp/`（已 ignore）。

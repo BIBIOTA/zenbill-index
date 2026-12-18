@@ -58,14 +58,16 @@
 
 ## 安裝（remote MCP + OAuth，建議）
 
-ZenBill 的 remote MCP 走 Streamable HTTP，網址是 `https://<mcp-host>/mcp`。第一次連線時 client 會收到 401，依 `WWW-Authenticate` 找到 `/.well-known/oauth-protected-resource`，再到 ZenBill 的 OAuth 授權頁登入、勾選要給的權限。不必手動簽 token，也不用把 token 貼進設定檔。
+ZenBill 的 remote MCP 走 Streamable HTTP，網址是 **`https://zenmcp.bibiota.com/mcp`**。第一次連線時 client 會收到 401，依 `WWW-Authenticate` 找到 `/.well-known/oauth-protected-resource`，再到 ZenBill 的 OAuth 授權頁登入、勾選要給的權限。不必手動簽 token，也不用把 token 貼進設定檔。
+
+只有白名單上的 email 能完成授權：帳本擁有者，以及和擁有者共用帳本的成員。不在名單上的人，授權頁登入後會被拒絕，請找帳本擁有者處理。
 
 授權頁每一項 scope 都可以取消勾選；被取消的工具不會消失，呼叫時回 `insufficient_scope: missing required scope: ...`。撤銷授權在 web 或 App 設定頁的「已授權的 agent」。
 
 ### Claude Code
 
 ```bash
-claude mcp add --transport http zenbill https://<mcp-host>/mcp
+claude mcp add --transport http zenbill https://zenmcp.bibiota.com/mcp
 ```
 
 接著在 Claude Code 裡跑 `/mcp`，選 `zenbill` → Authenticate，瀏覽器會打開授權頁。token 過期或被撤銷時，同樣用 `/mcp` 重新登入。
@@ -73,7 +75,7 @@ claude mcp add --transport http zenbill https://<mcp-host>/mcp
 ### OpenClaw
 
 ```bash
-openclaw mcp add zenbill https://<mcp-host>/mcp --transport streamable-http --auth oauth
+openclaw mcp add zenbill https://zenmcp.bibiota.com/mcp --transport streamable-http --auth oauth
 openclaw mcp login zenbill
 ```
 
@@ -85,13 +87,72 @@ openclaw mcp login zenbill
   openclaw mcp login zenbill --code <authorization-code>
   ```
 
-### Muse Code
+### Muse Code（終端機版）
 
-先依 Muse 的方式把 `https://<mcp-host>/mcp` 加成名為 `zenbill` 的 MCP server，再登入：
+在 `~/.config/muse/settings.json` 加上 server，再登入：
+
+```json
+{
+  "schema_version": 1,
+  "mcpServers": {
+    "zenbill": { "type": "streamable-http", "url": "https://zenmcp.bibiota.com/mcp" }
+  }
+}
+```
 
 ```bash
-muse mcp login zenbill
+muse mcp login zenbill             # 會打開瀏覽器
+muse mcp login zenbill --headless  # 沒有瀏覽器時：印出網址，授權完把最後跳轉到的網址貼回去
 ```
+
+Meta 的文件有兩種設定寫法（`mcpServers` + `type`，或 `mcp_servers` + `transport: "streamable_http"`），只能擇一，混用會報錯。
+
+### Muse App（custom connector）
+
+Muse App 沒有「貼 MCP 網址」的設定頁，要由 Muse 在對話裡建立 custom connector。工具不會出現在 Muse 的原生工具列，Muse 會用自己的 client script 呼叫。**給 Muse 的步驟：**
+
+1. **先自己註冊 client（DCR）。** Muse 的連線頁一定要填「用戶端編號」，留空無法送出，所以 client_id 要事先拿到：
+
+   ```http
+   POST https://zenmcp.bibiota.com/oauth/register
+   Content-Type: application/json
+
+   {
+     "client_name": "Muse",
+     "redirect_uris": ["https://agent.meta.ai/api/hatch/oauth/callback"],
+     "token_endpoint_auth_method": "none",
+     "grant_types": ["authorization_code", "refresh_token"],
+     "response_types": ["code"]
+   }
+   ```
+
+   回應裡的 `client_id`（`zbc_` 開頭）不是密碼，直接交給使用者。
+
+2. **connector 設定：**
+
+   | 欄位 | 值 |
+   |---|---|
+   | authorize | `https://zenmcp.bibiota.com/oauth/authorize` |
+   | token | `https://zenmcp.bibiota.com/oauth/token` |
+   | register | `https://zenmcp.bibiota.com/oauth/register` |
+   | revoke | `https://zenmcp.bibiota.com/oauth/revoke` |
+   | resource | `https://zenmcp.bibiota.com/mcp`（一字不差） |
+   | `token_endpoint_auth_method` | `none`（只收 public client，沒有 client secret） |
+   | PKCE | S256，必帶 |
+   | scope | 建議先只要唯讀：`shared_ledger:read transaction:read account:read reward:read statement:read` |
+
+3. **請使用者在 Muse 的連線頁填「用戶端編號」**：填第 1 步的 `zbc_…`，**不是 email**；用戶端密鑰留空。
+
+4. **使用者到 ZenBill 授權頁（`zenmcp.bibiota.com`）用自己的 email 登入**，確認頁面上的應用程式網域是 `agent.meta.ai`，勾選 scope 後同意。
+
+5. **用唯讀工具驗證**，例如 `list_accounts`。
+
+注意事項：
+
+- **User-Agent 不能用 Python 預設值。** `Python-urllib/3.x` 會被 Cloudflare 擋成 HTTP 403（不是 401），請設一個自己的 UA，例如 `muse-custom-connector/1`。
+- **單次請求 45 秒逾時**（Muse 的 client template）。整批存帳單請分批。
+- **刪除有連帶影響時會回 `confirmation_required`**，要把影響告訴使用者，同意後才帶 `confirm` 重送，見「錯誤訊息」。
+- 之後要加寫入 scope：在 Muse 重新連線，授權頁勾選要加的 scope。
 
 ### 自架 HTTP server
 
@@ -108,7 +169,7 @@ MCP_PUBLIC_ORIGIN=https://<dev-mcp-host> \
 docker build -f packages/mcp-server/Dockerfile -t zenbill-mcp .
 docker run --rm -p 127.0.0.1:3030:3030 \
   -e ZENBILL_API_URL=http://<api-host>:8080/api/v1 \
-  -e MCP_PUBLIC_ORIGIN=https://<mcp-host> \
+  -e MCP_PUBLIC_ORIGIN=https://<your-mcp-host> \
   zenbill-mcp
 ```
 
@@ -300,7 +361,11 @@ partner 會看到資料從 Sheet 上消失，而那既不是他本人的操作�
 
 | 狀況 | Agent 會收到 | 該怎麼辦 |
 |---|---|---|
-| Token 已撤銷／過期（OAuth） | HTTP 401，client 提示重新登入 | Claude Code `/mcp`、`openclaw mcp login zenbill`、`muse mcp login zenbill` |
+| Token 已撤銷／過期（OAuth） | HTTP 401，client 提示重新登入 | Claude Code `/mcp`、`openclaw mcp login zenbill`、`muse mcp login zenbill`；Muse App 重新連線 connector |
+| 授權時 `{"error":"invalid_client","error_description":"unknown client_id"}` | 授權頁沒出現，直接顯示這段 JSON | client_id 填錯，或把 email 填進了「用戶端編號」。改填 DCR 拿到的 `zbc_…` |
+| 授權時 `invalid_target` | `resource must be https://zenmcp.bibiota.com/mcp` | `resource` 少了 `/mcp` 或多了斜線；不帶也可以 |
+| 授權頁登入後被拒 | 這個 email 不能授權 agent | 不在白名單，找帳本擁有者 |
+| 任何請求都是 HTTP 403、body 是 Cloudflare 頁面 | 被 Cloudflare 擋 | 換掉 `Python-urllib` 之類的預設 User-Agent |
 | Token 已撤銷／過期（`zbat_`） | 提示重新簽發 | 跑 `agent_token issue` |
 | 缺少 scope | `insufficient_scope: missing required scope: ...`（stdio 版沒有 `insufficient_scope:` 前綴） | 重新授權並勾選該 scope／用正確的 scope 重簽 |
 | 端點不開放給 agent | `not available to agent tokens` | 這件事只能在 App 裡做 |
