@@ -38,7 +38,7 @@
  * load-bearing for safety.
  */
 
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { McpServer, type RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import {
   ConfirmationRequiredError,
@@ -77,6 +77,8 @@ import {
 } from './rewardFormat.js'
 import { benefitNames, formatMerchant, formatTransaction, needsBenefitNames } from './transactionFormat.js'
 import { formatSharedExpenseLine } from './sharedExpenseFormat.js'
+import { SERVER_INSTRUCTIONS } from './instructions.js'
+import { TOOL_ANNOTATIONS } from './toolAnnotations.js'
 
 /**
  * Per-server hooks. A transport uses them to react to API refusals (the HTTP
@@ -384,9 +386,27 @@ async function resolveBenefitSet(client: ZenBillClient, ref: string): Promise<Be
   )
 }
 
+/**
+ * Attaches each tool's entry from TOOL_ANNOTATIONS as it is registered, and
+ * refuses a tool that has none, so hints are decided in one table instead of
+ * at forty call sites and a new tool cannot ship without them.
+ */
+function requireAnnotations(server: McpServer): void {
+  const register = server.tool.bind(server) as (...args: unknown[]) => RegisteredTool
+  server.tool = ((...args: unknown[]) => {
+    const name = args[0] as string
+    const annotations = TOOL_ANNOTATIONS[name]
+    if (!annotations) throw new Error(`tool ${name} has no entry in TOOL_ANNOTATIONS`)
+    const tool = register(...args)
+    tool.annotations = annotations
+    return tool
+  }) as McpServer['tool']
+}
+
 /** Builds an McpServer with every ZenBill tool, all calling through `client`. */
 export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}): McpServer {
-  const server = new McpServer({ name: 'zenbill', version: '0.0.1' })
+  const server = new McpServer({ name: 'zenbill', version: '0.0.1' }, { instructions: SERVER_INSTRUCTIONS })
+  requireAnnotations(server)
   const reply = (produce: () => Promise<string>) => replyWith(hooks, produce)
 
   server.tool(
@@ -432,9 +452,12 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
     },
     async ({ ledger_id, from, to, limit }) =>
       reply(async () => {
-        const expenses = await client.listExpenses(ledger_id, { from, to, limit })
-        if (expenses.length === 0) return 'No expenses matched.'
-        return expenses.map(formatSharedExpenseLine).join('\n')
+        const { expenses, timedOut } = await client.listExpenses(ledger_id, { from, to, limit })
+        const note = timedOut
+          ? '\n⚠ 已截斷（truncated）：查詢超過 30 秒時間上限，只列出已取得的明細；請縮小日期區間再查。'
+          : ''
+        if (expenses.length === 0) return (timedOut ? 'No expenses found before the time limit.' : 'No expenses matched.') + note
+        return expenses.map(formatSharedExpenseLine).join('\n') + note
       }),
   )
 

@@ -1,0 +1,30 @@
+/*
+ * The MCP `instructions` this server sends at initialize. Clients that do not
+ * load ZenBill skills (Muse's custom connector, a fresh Claude) only learn the
+ * workflows from here and from each tool's description, so this covers what
+ * the tool descriptions cannot: how the tools fit together, the scopes, and
+ * the rules that hold across tools. Keep it short; per-tool detail belongs in
+ * the tool's own description.
+ */
+export const SERVER_INSTRUCTIONS = `ZenBill is a personal bookkeeping app (Taiwan, amounts usually TWD). These tools read and write the signed-in user's ZenBill data through its API.
+
+Tool groups and the scope each needs (a missing scope returns "insufficient_scope: missing required scope: X"; tell the user to reconnect and tick X on the consent page, do not retry):
+- Shared ledger (shared_ledger:read, shared_expense:write): list_shared_ledgers -> get_shared_ledger_summary / list_shared_expenses; create_shared_expense, update_shared_expense_note, delete_shared_expense.
+- Reference data (account:read): list_accounts, list_categories, list_merchants, list_wallets; create_merchant (merchant:write).
+- Personal transactions: list_transactions, get_transaction (transaction:read); find_similar_transactions, create_expense, update_agent_expense, delete_agent_expense (transaction:write); update_transaction and delete_transaction change agent-created rows with transaction:write and the user's own rows with transaction:reconcile (elevated); set_billing_deferred, create_card_income (transaction:reconcile).
+- Rewards: list_reward_progress, get_reward_plan_progress, get_reward_summary, get_reward_recommendations, list_reward_plans, list_merchant_groups, list_benefit_sets (reward:read); mark_reward_plan (reward:mark); create_/update_ plans, groups, benefit sets, record_/delete_benefit_switch (reward:write).
+- Statements: get_statement (statement:read); save_statements, delete_statement (statement:write, elevated).
+
+Common flows:
+- Record a shared expense: list_shared_ledgers for ledger_id, then create_shared_expense; repeat the split from the result back to the user.
+- Record a personal expense: list_accounts (and list_categories / list_merchants when the user named them), find_similar_transactions to avoid a duplicate, then create_expense.
+- Card questions ("how much reward is left", "which card to use"): list_reward_progress or get_reward_recommendations.
+- Statement reconcile: list_transactions for the card's cycle, compare with the user's statement, change rows with update_transaction, then save_statements.
+
+Rules across tools:
+- Look IDs up with the list_ tools; never guess an ID or reuse one from another user.
+- Dates are YYYY-MM-DD in Asia/Taipei. Amounts are plain numbers in the account's currency, no symbols or thousands separators.
+- confirmation_required is not an error: nothing was written. Show every impact to the user word for word, and only after they agree call again with confirm set to the impact_hash. Never send confirm on your own.
+- Agents can only record EXPENSE (plus card cashback with transaction:reconcile); transfers, income and invoice links are done in the ZenBill app. When a tool says something can only be done in the app, tell the user so instead of working around it.
+- Lists may come back marked as truncated; say so rather than presenting a partial total as complete.
+- Do the reads the user asks for directly; for writes, confirm amounts, accounts and dates with the user first unless they already stated them.`
