@@ -6,11 +6,11 @@
 
 **Blocked by:** 02
 
-**Status:** ready
+**Status:** code done (app 44542e0、ec21acb 修換月範圍)
 
-- [ ] `LedgerConsumptionCard` 元件，用 shared 的 hook 與純函式，金額用帳本幣別格式化
-- [ ] 空狀態、載入中（`ActivityIndicator`）、失敗「消費統計載入失敗，點此重試」
-- [ ] 摘要卡三個標籤改名
-- [ ] 換月按鈕有 `accessibilityLabel`，停用時是 `accessibilityState={{ disabled: true }}`
-- [ ] 頁面若有下拉重新整理，一併 refetch 消費統計
-- [ ] `npx expo export` 通過（`tsc` 的既有錯誤數不能增加，先記下基準）；在模擬器上目視過
+- [x] `LedgerConsumptionCard` 元件，用 shared 的 hook 與純函式，金額用帳本幣別格式化
+- [x] 空狀態、載入中（`ActivityIndicator`）、失敗「消費統計載入失敗，點此重試」
+- [x] 摘要卡三個標籤改名
+- [x] 換月按鈕有 `accessibilityLabel`，停用時是 `accessibilityState={{ disabled: true }}`
+- [x] 頁面若有下拉重新整理，一併 refetch 消費統計（詳細頁沒有下拉重新整理，不適用）
+- [x] `npx expo export` 通過（`tsc` 的既有錯誤數不能增加，先記下基準）；在模擬器上目視過 — export 通過、tsc 125→125；05 時在 Pixel_7 模擬器接 dev API 目視過月份與累計

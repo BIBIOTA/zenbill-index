@@ -6,12 +6,12 @@
 
 **Blocked by:** 02
 
-**Status:** ready
+**Status:** done (web e83ace1)；目視用 mock API，真實 endpoint 留到 05
 
-- [ ] `LedgerConsumptionCard` 元件，用 shared 的 hook 與純函式，金額用 `useFormatAmount`
-- [ ] 模式與月份存在元件 state；月份範圍由 `consumptionMonthRange` 決定
-- [ ] 空狀態：月份顯示「這個月沒有支出」、累計顯示「還沒有支出」，不畫比例條
-- [ ] 筆數文案：月份「共 N 筆」；累計「YYYY 年 M 月起，共 N 筆」
-- [ ] 摘要卡三個標籤改名
-- [ ] 換月按鈕有 `aria-label`；比例條是 `role="img"` 並有說明文字
-- [ ] `npx vite build` 通過；在 dev 環境（5173）的桌面寬度和 390 寬度目視過
+- [x] `LedgerConsumptionCard` 元件，用 shared 的 hook 與純函式，金額用 `useFormatAmount`
+- [x] 模式與月份存在元件 state；月份範圍由 `consumptionMonthRange` 決定
+- [x] 空狀態：月份顯示「這個月沒有支出」、累計顯示「還沒有支出」，不畫比例條
+- [x] 筆數文案：月份「共 N 筆」；累計「YYYY 年 M 月起，共 N 筆」
+- [x] 摘要卡三個標籤改名
+- [x] 換月按鈕有 `aria-label`；比例條是 `role="img"` 並有說明文字
+- [x] `npx vite build` 通過；在 dev 環境（5173）的桌面寬度和 390 寬度目視過

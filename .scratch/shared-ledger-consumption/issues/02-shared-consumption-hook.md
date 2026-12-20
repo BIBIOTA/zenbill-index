@@ -6,10 +6,10 @@
 
 **Blocked by:** None — can start immediately（照 spec 的 API 合約寫，不必等 01）
 
-**Status:** ready
+**Status:** done (root 8be8cf2)
 
-- [ ] 型別 `SharedLedgerConsumption`（`month` 與 `first_month` 可為 `null`），從 index 匯出
-- [ ] Hook `useSharedLedgerConsumption`，`placeholderData: keepPreviousData`
-- [ ] 純函式與 vitest：`currentMonthKey` 用本地時間；`shiftMonthKey` 跨年；`formatMonthKeyLabel`；`consumptionMonthRange` 處理 `first_month` 為 `null` 或晚於當月；`consumptionShares` 依觀看者換算、合計為 0、比例相加為 100（例如 1:2）
-- [ ] 測試：`invalidateQueries({ queryKey: ['shared-ledgers', id, 'summary'] })` 會讓消費統計的 query 失效
-- [ ] `pnpm --filter @zenbill/shared test` 與 typecheck 通過
+- [x] 型別 `SharedLedgerConsumption`（`month` 與 `first_month` 可為 `null`），從 index 匯出
+- [x] Hook `useSharedLedgerConsumption`，`placeholderData: keepPreviousData`
+- [x] 純函式與 vitest：`currentMonthKey` 用本地時間；`shiftMonthKey` 跨年；`formatMonthKeyLabel`；`consumptionMonthRange` 處理 `first_month` 為 `null` 或晚於當月；`consumptionShares` 依觀看者換算、合計為 0、比例相加為 100（例如 1:2）
+- [x] 測試：`invalidateQueries({ queryKey: ['shared-ledgers', id, 'summary'] })` 會讓消費統計的 query 失效
+- [x] `pnpm --filter @zenbill/shared test` 與 typecheck 通過
