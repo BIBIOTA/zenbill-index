@@ -1,7 +1,7 @@
 ---
 title: 共同記帳：每個人的消費統計（月份／累計）
 labels: [ready-for-agent]
-status: ready
+status: done
 created: 2026-12-20
 ---
 
