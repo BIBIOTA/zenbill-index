@@ -1,9 +1,18 @@
-import { useQuery, useQueries, useInfiniteQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import {
+  useQuery,
+  useQueries,
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+  keepPreviousData,
+  type QueryClient,
+} from '@tanstack/react-query'
 import { getApiClient } from '../api/client.ts'
 import type {
   SharedLedger,
   SharedExpense,
   SharedLedgerSummary,
+  SharedLedgerConsumption,
   InviteInfo,
   ApiResponse,
   CreateSharedLedgerInput,
@@ -476,6 +485,34 @@ export function useSharedLedgerSummaries(ledgers: Pick<SharedLedger, 'id'>[] | u
       queryFn: () =>
         api.get<ApiResponse<SharedLedgerSummary>>(`/shared-ledgers/${ledger.id}/summary`).then((r) => r.data),
     })),
+  })
+}
+
+/**
+ * Consumption (each member's share, settled or not) for one month (`YYYY-MM`)
+ * or, with `null`, since the ledger began. Sits under `summary`, so every
+ * mutation that invalidates `['shared-ledgers', id, 'summary']` refreshes it.
+ */
+export function sharedLedgerConsumptionKey(ledgerId: string | undefined, month: string | null) {
+  return ['shared-ledgers', ledgerId, 'summary', 'consumption', month ?? 'all'] as const
+}
+
+export function sharedLedgerConsumptionPath(ledgerId: string, month: string | null): string {
+  const base = `/shared-ledgers/${ledgerId}/consumption`
+  return month ? `${base}?month=${encodeURIComponent(month)}` : base
+}
+
+/** `month` is `YYYY-MM`, or `null` for the cumulative view. Keeps the previous data while switching months. */
+export function useSharedLedgerConsumption(ledgerId: string | undefined, month: string | null) {
+  const api = getApiClient()
+  return useQuery({
+    queryKey: sharedLedgerConsumptionKey(ledgerId, month),
+    queryFn: () =>
+      api
+        .get<ApiResponse<SharedLedgerConsumption>>(sharedLedgerConsumptionPath(ledgerId as string, month))
+        .then((r) => r.data),
+    enabled: !!ledgerId,
+    placeholderData: keepPreviousData,
   })
 }
 

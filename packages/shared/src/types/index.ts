@@ -749,6 +749,21 @@ export interface SharedLedgerSummary {
   expense_count: number
 }
 
+/**
+ * GET /shared-ledgers/:id/consumption — each member's share of the ledger's
+ * expenses (settled or not; settlement rows and deleted rows excluded),
+ * in owner/partner terms. `month` is null for the cumulative view.
+ * `first_month` is the month of the earliest counted expense, null when none.
+ */
+export interface SharedLedgerConsumption {
+  month: string | null
+  owner_amount: number
+  partner_amount: number
+  total_amount: number
+  expense_count: number
+  first_month: string | null
+}
+
 export interface InviteInfo {
   ledger_name: string
   owner_email: string
