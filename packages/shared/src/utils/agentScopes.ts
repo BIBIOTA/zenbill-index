@@ -141,6 +141,14 @@ export const AGENT_SCOPE_CATALOGUE = {
     issued: true,
     elevated: true,
   },
+  'stock:delete': {
+    label: '刪除股票買賣紀錄',
+    description: '刪除買賣紀錄時，會一併重算持股、均價，並把錢退回或扣回銀行帳戶。',
+    isWrite: true,
+    affectsBalance: true,
+    issued: true,
+    elevated: true,
+  },
 
   // === 第 2 期：唯讀擴充（尚未簽發） ===
   'invoice:read': {
