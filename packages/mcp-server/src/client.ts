@@ -34,6 +34,8 @@ export interface SharedLedger {
   partner_name: string
   owner_aliases: string[]
   partner_aliases: string[]
+  /** Set while the ledger is archived (read-only); absent on servers that predate archiving. */
+  archived_at?: string | null
 }
 
 export interface SharedExpense {

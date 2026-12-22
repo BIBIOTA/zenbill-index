@@ -427,16 +427,21 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
   requireAnnotations(server)
   const reply = (produce: () => Promise<string>) => replyWith(hooks, produce)
 
+  const ARCHIVED_LEDGER_RULE =
+    'A ledger marked 已封存 in list_shared_ledgers is read-only: this is refused (409) and nothing is saved. ' +
+    'Do not retry; ask the user to unarchive the ledger (取消封存) in the ZenBill app first.'
+
   server.tool(
     'list_shared_ledgers',
-    'List the shared ledgers this user belongs to. Use it to find the ledger_id the other tools need.',
+    'List the shared ledgers this user belongs to. Use it to find the ledger_id the other tools need. ' +
+      'Ledgers marked [已封存] are archived: they can be read but not written to until the user unarchives them in the ZenBill app.',
     {},
     async () =>
       reply(async () => {
         const ledgers = await client.listLedgers()
         if (ledgers.length === 0) return 'No shared ledgers.'
         return ledgers
-          .map((l) => `${l.id}  ${l.name} (${l.currency}, with ${l.partner_name})`)
+          .map((l) => `${l.id}  ${l.name} (${l.currency}, with ${l.partner_name})${l.archived_at ? ' [已封存]' : ''}`)
           .join('\n')
       }),
   )
@@ -482,7 +487,8 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
   server.tool(
     'create_shared_expense',
     'Record a shared expense. The result restates the split so the user can catch a miscalculation immediately. ' +
-      'This never touches personal accounts or balances — it only writes to the shared ledger.',
+      'This never touches personal accounts or balances — it only writes to the shared ledger. ' +
+      ARCHIVED_LEDGER_RULE,
     {
       ledger_id: z.string().describe('Ledger UUID'),
       date: z.string().describe('Date of the expense, YYYY-MM-DD'),
@@ -537,7 +543,8 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
     'Replace the 共同備註 (shared note) on a shared expense — the free text both ledger members see. ' +
       'Changes only the note: amounts, split, payer, date and any linked personal account or transaction stay as they are, ' +
       'so it also works on expenses already recorded to an account. Pass an empty string to clear the note. ' +
-      'This is not the note on a personal transaction. Images cannot be changed here.',
+      'This is not the note on a personal transaction. Images cannot be changed here. ' +
+      ARCHIVED_LEDGER_RULE,
     {
       ledger_id: z.string().describe('Ledger UUID'),
       expense_id: z.string().describe('Expense UUID from list_shared_expenses'),
@@ -557,7 +564,8 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
   server.tool(
     'delete_shared_expense',
     'Remove a shared expense — for undoing one just recorded in error. ' +
-      'Expenses linked to a personal transaction are refused; those must be deleted from the ZenBill app.',
+      'Expenses linked to a personal transaction are refused; those must be deleted from the ZenBill app. ' +
+      ARCHIVED_LEDGER_RULE,
     {
       ledger_id: z.string().describe('Ledger UUID'),
       expense_id: z.string().describe('Expense UUID from list_shared_expenses'),
@@ -906,7 +914,8 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
     ' Delete a transaction; the balance is restored. Side effects are the same as in the app: a row that belongs ' +
     'to a shared expense deletes that shared expense too (settled or not; the Sheet row disappears and the partner ' +
     'is notified), a row used as a settlement payment clears that settled state, and a linked invoice stays and ' +
-    'becomes unrecorded again. ' +
+    'becomes unrecorded again. A row that belongs to a shared expense in an archived ledger (已封存) is refused ' +
+    '(409): tell the user to unarchive that ledger in the ZenBill app first. ' +
     STOCK_DELETE_RULE +
     CONFIRM_RULE
 

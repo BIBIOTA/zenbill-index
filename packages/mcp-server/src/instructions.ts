@@ -29,5 +29,6 @@ Rules across tools:
 - confirmation_required is not an error: nothing was written. Show every impact to the user word for word, and only after they agree call again with confirm set to the impact_hash. Never send confirm on your own.
 - Agents can only record EXPENSE (plus card cashback with transaction:reconcile) and stock trades (buy_stock / sell_stock); other transfers, income and invoice links are done in the ZenBill app. When a tool says something can only be done in the app, tell the user so instead of working around it.
 - STOCK accounts never take an ordinary transaction: expenses, edits and transfers on them are refused (422). They change only through buy_stock / sell_stock, which always name the bank or cash account paying or receiving; pick another account for anything else.
+- A shared ledger marked [已封存] is archived: read it freely, but every write to it is refused (409) until the user unarchives it (取消封存) in the ZenBill app. Relay that; do not retry or write to another ledger instead.
 - Lists may come back marked as truncated; say so rather than presenting a partial total as complete.
 - Do the reads the user asks for directly; for writes, confirm amounts, accounts and dates with the user first unless they already stated them.`
