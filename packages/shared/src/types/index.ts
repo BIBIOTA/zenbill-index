@@ -550,6 +550,10 @@ export interface SharedLedger {
   google_sheet_id: string
   sync_enabled: boolean
   has_google_credential: boolean
+  /** 封存時間（RFC3339）；null 或缺欄位（舊後端）都是未封存，用 `isSharedLedgerArchived` 判斷。 */
+  archived_at?: string | null
+  /** 封存者的 user id，和 `archived_at` 同時有值或同時為空。 */
+  archived_by?: string | null
   created_at: string
   updated_at: string
   owner?: User
@@ -772,7 +776,7 @@ export interface InviteInfo {
 }
 
 // === Notifications ===
-export type NotificationType = 'SHARED_EXPENSE_CREATED' | 'SHARED_EXPENSE_UPDATED' | 'SHARED_EXPENSE_DELETED' | 'SETTLEMENT_CREATED' | 'APP_UPDATE' | 'CREDIT_CARD_STATEMENT_IMPORTED' | 'AGENT_GRANT_CREATED' | 'AGENT_GRANT_REVOKED' | 'SHARED_LEDGER_AGENT_GRANTED'
+export type NotificationType = 'SHARED_EXPENSE_CREATED' | 'SHARED_EXPENSE_UPDATED' | 'SHARED_EXPENSE_DELETED' | 'SETTLEMENT_CREATED' | 'APP_UPDATE' | 'CREDIT_CARD_STATEMENT_IMPORTED' | 'AGENT_GRANT_CREATED' | 'AGENT_GRANT_REVOKED' | 'SHARED_LEDGER_AGENT_GRANTED' | 'SHARED_LEDGER_ARCHIVED' | 'SHARED_LEDGER_UNARCHIVED'
 
 export interface Notification {
   id: string

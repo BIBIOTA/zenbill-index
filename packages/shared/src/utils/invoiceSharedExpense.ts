@@ -1,4 +1,5 @@
 import type { CreateSharedExpenseInput, ExpenseCategory, SharedLedger, TransactionType } from '../types'
+import { activeSharedLedgers } from './sharedLedgerArchive.ts'
 import { getSharedLedgerPartyDisplayName } from './sharedLedgerDisplay.ts'
 import { SHARED_EXPENSE_NOTE_MAX, noteCount } from './sharedExpenseNote.ts'
 
@@ -20,14 +21,15 @@ export function shouldOfferInvoiceSharedExpense(args: {
 
 /**
  * 預設帳本：只有一本就用它；多本時用這台裝置上次選的，已不在清單中就用第一本。
+ * 已封存的帳本不能寫入，一律不選。
  */
 export function pickDefaultSharedLedgerId(
-  ledgers: ReadonlyArray<Pick<SharedLedger, 'id'>>,
+  ledgers: ReadonlyArray<Pick<SharedLedger, 'id' | 'archived_at'>>,
   lastPickedId: string | null | undefined,
 ): string | undefined {
-  if (ledgers.length === 0) return undefined
-  if (lastPickedId && ledgers.some((l) => l.id === lastPickedId)) return lastPickedId
-  return ledgers[0].id
+  const active = activeSharedLedgers(ledgers)
+  if (lastPickedId && active.some((l) => l.id === lastPickedId)) return lastPickedId
+  return active[0]?.id
 }
 
 /** 交易表單上已填好的值，金額已換算成實際金額。 */

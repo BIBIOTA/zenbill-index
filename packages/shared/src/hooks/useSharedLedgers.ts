@@ -27,15 +27,21 @@ import type {
 } from '../types/index.ts'
 import { sharedExpenseFiltersToQuery } from '../utils/sharedExpenseFilters.ts'
 import type { PartnerPaymentMethodList } from '../utils/sharedLedgerDisplay.ts'
+import { activeSharedLedgers, archivedSharedLedgers, isSharedLedgerArchived } from '../utils/sharedLedgerArchive.ts'
+import { useLedgerWriteMutation } from './ledgerArchivedRefresh.ts'
+import { fetchSharedLedgers } from './useSharedLedgerOrder.ts'
 
 // === Ledger CRUD ===
 
+/**
+ * 全部帳本，含已封存的：未封存的在前（使用者自己的順序），已封存的在後。
+ * 用 `activeSharedLedgers`／`archivedSharedLedgers` 分區；應收應付的加總要用全部。
+ */
 export function useSharedLedgers() {
-  const api = getApiClient()
+  const qc = useQueryClient()
   return useQuery({
     queryKey: ['shared-ledgers'],
-    queryFn: () =>
-      api.get<ApiResponse<SharedLedger[]>>('/shared-ledgers').then((r) => r.data),
+    queryFn: () => fetchSharedLedgers(qc),
   })
 }
 
@@ -95,7 +101,7 @@ export function useCreateSharedLedger() {
 export function useDeleteSharedLedger() {
   const api = getApiClient()
   const qc = useQueryClient()
-  return useMutation({
+  return useLedgerWriteMutation({
     mutationFn: (id: string) =>
       api.delete<ApiResponse<null>>(`/shared-ledgers/${id}`),
     onSuccess: () => {
@@ -108,7 +114,7 @@ export function useDeleteSharedLedger() {
 export function useUpdateSharedLedger(id: string) {
   const api = getApiClient()
   const qc = useQueryClient()
-  return useMutation({
+  return useLedgerWriteMutation({
     mutationFn: (input: UpdateSharedLedgerInput) =>
       api.put<ApiResponse<SharedLedger>>(`/shared-ledgers/${id}`, input),
     onSuccess: () => {
@@ -121,13 +127,75 @@ export function useUpdateSharedLedger(id: string) {
 export function useUpdateAliases(ledgerId: string) {
   const api = getApiClient()
   const qc = useQueryClient()
-  return useMutation({
+  return useLedgerWriteMutation({
     mutationFn: (input: { owner_aliases: string[]; partner_aliases: string[] }) =>
       api.put<ApiResponse<SharedLedger>>(`/shared-ledgers/${ledgerId}/aliases`, input),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['shared-ledgers', ledgerId] })
       qc.invalidateQueries({ queryKey: ['shared-ledgers'] })
     },
+  })
+}
+
+// === Archive ===
+
+/**
+ * 把封存／取消封存的結果寫進列表與單一帳本的 cache，再各自重抓。
+ * 兩個 key 都用 exact：`['shared-ledgers']` 是支出、摘要等所有帳本資料的前綴，封存不影響它們。
+ */
+export async function applySharedLedgerArchiveResult(qc: QueryClient, result: SharedLedger) {
+  const listKey = ['shared-ledgers']
+  const detailKey = ['shared-ledgers', result.id]
+  // 封存前就送出的讀取若較晚回來，會把畫面改回舊狀態。
+  await Promise.all([
+    qc.cancelQueries({ queryKey: listKey, exact: true }),
+    qc.cancelQueries({ queryKey: detailKey, exact: true }),
+  ])
+  const merge = (old: SharedLedger): SharedLedger => ({
+    ...old,
+    ...result,
+    archived_at: result.archived_at ?? null,
+    archived_by: result.archived_by ?? null,
+  })
+  qc.setQueryData<SharedLedger>(detailKey, (old) => old && merge(old))
+  qc.setQueryData<SharedLedger[]>(listKey, (ledgers) => {
+    const old = ledgers?.find((l) => l.id === result.id)
+    if (!ledgers || !old) return ledgers
+    const rest = ledgers.filter((l) => l.id !== result.id)
+    // 兩個方向都排在所屬區塊的最前面：取消封存的移到最前，已封存的按封存時間新到舊。
+    return isSharedLedgerArchived(result)
+      ? [...activeSharedLedgers(rest), merge(old), ...archivedSharedLedgers(rest)]
+      : [merge(old), ...rest]
+  })
+  void qc.invalidateQueries({ queryKey: listKey, exact: true })
+  void qc.invalidateQueries({ queryKey: detailKey, exact: true })
+}
+
+/** `POST /shared-ledgers/:id/archive`、`/unarchive`；重複呼叫不算錯誤。 */
+export function setSharedLedgerArchived(id: string, archived: boolean): Promise<SharedLedger> {
+  return getApiClient()
+    .post<ApiResponse<SharedLedger>>(`/shared-ledgers/${id}/${archived ? 'archive' : 'unarchive'}`, {})
+    .then((r) => r.data)
+}
+
+/**
+ * 封存帳本：`mutate(ledgerId)`。有綁 Google Sheet 的帳本，先用 `useSyncSheet` 同步最後一次再顯示確認
+ * （文字見 `getLedgerArchiveConfirm`）；這支 API 本身不同步。
+ */
+export function useArchiveSharedLedger() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => setSharedLedgerArchived(id, true),
+    onSuccess: (ledger) => applySharedLedgerArchiveResult(qc, ledger),
+  })
+}
+
+/** 取消封存：`mutate(ledgerId)`，不需要確認；帳本會回到列表最前面。 */
+export function useUnarchiveSharedLedger() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => setSharedLedgerArchived(id, false),
+    onSuccess: (ledger) => applySharedLedgerArchiveResult(qc, ledger),
   })
 }
 
@@ -146,7 +214,7 @@ export function useInviteInfo(token: string | undefined) {
 export function useAcceptInvite() {
   const api = getApiClient()
   const qc = useQueryClient()
-  return useMutation({
+  return useLedgerWriteMutation({
     mutationFn: (token: string) =>
       api.post<ApiResponse<SharedLedger>>(`/shared-ledgers/invite/${token}/accept`, {}),
     onSuccess: () => {
@@ -157,7 +225,7 @@ export function useAcceptInvite() {
 
 export function useRegenerateInvite() {
   const api = getApiClient()
-  return useMutation({
+  return useLedgerWriteMutation({
     mutationFn: (id: string) =>
       api.post<ApiResponse<{ invite_token: string }>>(`/shared-ledgers/${id}/invite`, {}),
   })
@@ -283,7 +351,7 @@ export function useSharedExpense(ledgerId: string | undefined, expenseId: string
 export function useCreateSharedExpense(ledgerId: string) {
   const api = getApiClient()
   const qc = useQueryClient()
-  return useMutation({
+  return useLedgerWriteMutation({
     mutationFn: (input: CreateSharedExpenseInput) =>
       api.post<ApiResponse<SharedExpense>>(`/shared-ledgers/${ledgerId}/expenses`, input),
     onSuccess: (_data, input) => {
@@ -326,7 +394,7 @@ export function invalidateAfterSharedExpenseUpdate(qc: QueryClient, ledgerId: st
  */
 export function useUpdateSharedExpense(ledgerId: string) {
   const qc = useQueryClient()
-  return useMutation({
+  return useLedgerWriteMutation({
     mutationFn: ({ expenseId, input }: { expenseId: string; input: UpdateSharedExpenseInput }) =>
       updateSharedExpense(ledgerId, expenseId, input),
     onSuccess: () => invalidateAfterSharedExpenseUpdate(qc, ledgerId),
@@ -345,6 +413,7 @@ export type SharedImageFile = Blob | { uri: string; name: string; type: string }
  * `POST /shared-ledgers/:id/images`（multipart，欄位 `file`）：上傳到暫存區，
  * 回傳 `StagedImage`。之後在 create／PUT／PATCH attachments 用 `image_upload_ids` 綁定。
  * 413 `ledger_image_quota_exceeded` 代表帳本圖片空間已滿；415 代表格式不支援。
+ * 直接呼叫（不經 hook）時，catch 裡要呼叫 `refreshIfLedgerArchived(queryClient, error)`。
  */
 export function uploadSharedImage(ledgerId: string, file: SharedImageFile): Promise<StagedImage> {
   const form = new FormData()
@@ -375,7 +444,7 @@ export function updateSharedExpenseAttachments(
 
 /** 上傳一張圖到帳本暫存區。`mutateAsync(file)` 回傳 `StagedImage`。暫存圖還沒綁定，不需要 invalidate。 */
 export function useUploadSharedImage(ledgerId: string) {
-  return useMutation({
+  return useLedgerWriteMutation({
     mutationFn: (file: SharedImageFile) => uploadSharedImage(ledgerId, file),
   })
 }
@@ -391,7 +460,7 @@ export function invalidateAfterSharedExpenseAttachmentsUpdate(qc: QueryClient, l
 /** 只改備註與圖片。呼叫 `mutate({ expenseId, input })`。 */
 export function useUpdateSharedExpenseAttachments(ledgerId: string) {
   const qc = useQueryClient()
-  return useMutation({
+  return useLedgerWriteMutation({
     mutationFn: ({ expenseId, input }: { expenseId: string; input: UpdateSharedExpenseAttachmentsInput }) =>
       updateSharedExpenseAttachments(ledgerId, expenseId, input),
     onSuccess: () => invalidateAfterSharedExpenseAttachmentsUpdate(qc, ledgerId),
@@ -401,7 +470,7 @@ export function useUpdateSharedExpenseAttachments(ledgerId: string) {
 export function useDeleteSharedExpense(ledgerId: string) {
   const api = getApiClient()
   const qc = useQueryClient()
-  return useMutation({
+  return useLedgerWriteMutation({
     mutationFn: (expenseId: string) =>
       api.delete<ApiResponse<null>>(`/shared-ledgers/${ledgerId}/expenses/${expenseId}`),
     onSuccess: () => {
@@ -521,7 +590,7 @@ export function useSharedLedgerConsumption(ledgerId: string | undefined, month: 
 export function useSyncSheet(ledgerId: string) {
   const api = getApiClient()
   const qc = useQueryClient()
-  return useMutation({
+  return useLedgerWriteMutation({
     mutationFn: () =>
       api.post<ApiResponse<{ pushed: number; pulled: number }>>(`/shared-ledgers/${ledgerId}/sync`, {}),
     onSuccess: () => {

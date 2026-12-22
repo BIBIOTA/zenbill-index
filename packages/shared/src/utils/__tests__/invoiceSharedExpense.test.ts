@@ -195,6 +195,12 @@ describe('pickDefaultSharedLedgerId', () => {
     expect(pickDefaultSharedLedgerId(ledgers, null)).toBe('a')
   })
 
+  it('never picks an archived ledger, even the last-picked one', () => {
+    const archived_at = '2026-12-01T00:00:00Z'
+    expect(pickDefaultSharedLedgerId([{ id: 'a' }, { id: 'b', archived_at }], 'b')).toBe('a')
+    expect(pickDefaultSharedLedgerId([{ id: 'a', archived_at }], 'a')).toBeUndefined()
+  })
+
   it('has nothing to pick without ledgers', () => {
     expect(pickDefaultSharedLedgerId([], 'a')).toBeUndefined()
   })

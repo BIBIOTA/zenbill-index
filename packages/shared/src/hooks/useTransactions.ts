@@ -7,6 +7,7 @@ import type {
   ApiResponse,
   CreateTransactionInput,
 } from '../types/index.ts'
+import { useLedgerWriteMutation } from './ledgerArchivedRefresh.ts'
 import { benefitSetKeys } from './useRewardPlans.ts'
 
 /** 交易寫入後要刷新的 query；hook 與測試共用同一份。 */
@@ -84,10 +85,13 @@ export function useUpdateTransaction() {
   })
 }
 
+/**
+ * 連動到已封存帳本的交易不能刪，後端回 409 `ledger_archived`，原因在 `error.message`。
+ */
 export function useDeleteTransaction() {
   const api = getApiClient()
   const qc = useQueryClient()
-  return useMutation({
+  return useLedgerWriteMutation({
     mutationFn: (id: string) => api.delete<ApiResponse<null>>(`/transactions/${id}`),
     onSuccess: () => {
       transactionInvalidators.written(qc)
