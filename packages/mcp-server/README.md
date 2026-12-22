@@ -55,15 +55,18 @@
 
 修改人建交易**直接寫入**，不需確認；但行為和 App 一致：不會自動清「延到下期」（工具回應會提醒）、屬於共同支出的交易改金額**不會**同步分攤金額。
 
-### 股票（`stock:write`，高權限）
+### 股票（`stock:write`、`stock:delete`，高權限）
 
 `stock:write` 是**高權限**（授權頁標籤「買賣股票」）：買賣會改變持股和銀行／現金帳戶餘額。查股票代號只需 `account:read`。
+
+`stock:delete` 也是**高權限**，和 `stock:write` 互相獨立（授權頁標籤「刪除股票買賣紀錄」）：用 `delete_transaction` 刪一筆買賣時，後端用剩下的紀錄重算持股和均價，扣款／入帳帳戶的錢退回或扣回。`transaction:write`、`transaction:reconcile` 都**不能**刪股票買賣。
 
 | 能 | 不能 |
 |---|---|
 | （`account:read`）查股票代號（台股、美股） | 不指定扣款／入帳帳戶就買賣（「計入既有持股」「賣出不入帳」只在 App） |
 | （`stock:write`）買股：從銀行或現金帳戶扣款，加進既有持股或建立新的股票帳戶 | 用股票帳戶當扣款／入帳帳戶（422） |
 | （`stock:write`）賣股：減少持股，賣得的錢存入銀行或現金帳戶 | 補記過去日期的買賣、手續費、證交稅 |
+| （`stock:delete`）刪除買賣紀錄——**一律兩段式**，影響列出「持股 X→Y、均價 A→B、<帳戶> ±N」，使用者同意才刪 | 刪掉後剩下的紀錄重算不過（之後的賣出會賣超、備註解析不了）：422，回應寫明原因 |
 
 股票帳戶的餘額是「持股 × 股價」，不是交易累加出來的，所以一般支出、收入、轉帳都**不能**記在股票帳戶上（後端回 422）。
 
@@ -253,6 +256,7 @@ docker exec -it zenbill_api /app/agent_token issue \
 | `statement:read` | 查信用卡某期帳單、最近一期已結帳帳單 |
 | `statement:write` **（高權限）** | 整批存帳單、刪帳單（覆蓋或刪除手動帳單要確認） |
 | `stock:write` **（高權限）** | 買股、賣股（扣款／入帳帳戶必填，不能是股票帳戶） |
+| `stock:delete` **（高權限）** | 用 `delete_transaction` 刪股票買賣紀錄（重算持股、均價，現金帳戶反向；一律先確認） |
 
 `reward:read` 也涵蓋權益組、切換紀錄、通路群組與刷卡建議（`/reward-recommendations`）。
 
@@ -349,7 +353,7 @@ initialize 會回傳 server `instructions`（`src/instructions.ts`）：工具�
 | `list_transactions` | `transaction:read` | `account_id` + `cycle_end` 或 `from` + `to`（成對）、`type?` | 一個帳戶的交易，含轉入（信用卡繳款標「轉入」）。每行標出發票、共同支出〈帳本〉、延到下期、agent 建立／agent 修改；最後是各類型筆數與合計、淨支出（EXPENSE − INCOME）。每頁 100 筆、最多 20 頁，超過時明說「已截斷」 |
 | `get_transaction` | `transaction:read` | `transaction_id` | 單筆：權益與判定來源、所屬共同支出（是否已結清）、發票、延到下期、建立／修改者 |
 | `update_transaction` | `transaction:write` 或 `transaction:reconcile` | `transaction_id` + 任一欄位（`date`、`amount`、`account_id`、`category_id`、`merchant_id`、`wallet_id`、`note`、外幣、`country_override`、`benefit_id`；`null` 清除 `wallet_id`／`country_override`／`benefit_id`） | 直接寫入；後端決定能不能改。這筆仍標著延到下期時，回應附提醒（用 `set_billing_deferred` 清） |
-| `delete_transaction` | `transaction:write` 或 `transaction:reconcile` | `transaction_id`、`confirm?` | 刪除（餘額還原）。有連帶效果時回影響清單與 `impact_hash`，**使用者同意後**才帶 `confirm` |
+| `delete_transaction` | `transaction:write` 或 `transaction:reconcile`；股票買賣是 `stock:delete` | `transaction_id`、`confirm?` | 刪除（餘額還原）。有連帶效果時回影響清單與 `impact_hash`，**使用者同意後**才帶 `confirm`。股票買賣一律先確認（持股、均價、現金帳戶的變化），重算不過回 422 |
 | `set_billing_deferred` | `transaction:reconcile` | `transaction_ids`、`deferred` | 標記／清除延到下期；回報「N of M」，別人的或不存在的 id 會被略過 |
 | `create_card_income` | `transaction:reconcile` | `account_id`、`date`、`amount`、`category_id`（收入分類）、`merchant_id?`、`note?` | 信用卡回饋收入；回應附新餘額 |
 | `mark_reward_plan` | `reward:mark` 或 `transaction:reconcile` | `plan_id`、`transaction_id`、`mark`（`included`／`excluded`／`clear`） | 計入／不計入／清除標記 |
@@ -357,7 +361,7 @@ initialize 會回傳 server `instructions`（`src/instructions.ts`）：工具�
 | `save_statements` | `statement:write` | `statements[]`（1–50 列：`account_id`、`cycle_end`、`amount_due`、`minimum_due?`、`due_date?`、`statement_date?`、`previous_balance?`、`payments_credited?`、`new_charges?`、`note?`）、`dry_run?`、`confirm?`、`idempotency_key?` | 全有或全無、每列整列取代；回應每列附應繳 vs 預估與差額、通知狀態。覆蓋手動帳單要確認 |
 | `delete_statement` | `statement:write` | `account_id`、`cycle_end`、`confirm?` | 刪某期帳單；手動帳單要確認 |
 
-股票（查詢需 `account:read`；買賣需 `stock:write`，高權限）：
+股票（查詢需 `account:read`；買賣需 `stock:write`，高權限；刪除買賣紀錄用 `delete_transaction`，需 `stock:delete`，高權限）：
 
 | 工具 | 參數 | 用途 |
 |---|---|---|
@@ -414,6 +418,8 @@ partner 會看到資料從 Sheet 上消失，而那既不是他本人的操作�
 | 新增 TRANSFER，或沒有 `transaction:reconcile` 時新增 INCOME | `agent tokens can only record expenses (EXPENSE); …` | 到 App 記；信用卡回饋用 `create_card_income` |
 | 把支出記到股票帳戶、把交易改到股票帳戶 | `stock accounts can only change through stock buy/sell — 股票帳戶只能用 buy_stock／sell_stock 變動；請換一個帳戶` | 換一個帳戶；買賣股票用 `buy_stock`／`sell_stock` |
 | 買賣股票沒給扣款／入帳帳戶，或給的是股票帳戶 | `agent tokens must name the cash account of a stock trade: …`／`stock accounts can only change through stock buy/sell` | 指定銀行或現金帳戶 |
+| 刪除股票買賣紀錄，但 token 沒有 `stock:delete` | `insufficient_scope: missing required scope: stock:delete` | 重新授權並勾選「刪除股票買賣紀錄」；`transaction:reconcile` 不夠 |
+| 刪除股票買賣紀錄後重算不過（之後的賣出會賣超、備註解析不了） | HTTP 422，訊息寫明原因 | 照原因告訴使用者，不要重試 |
 | 回饋收入記在非信用卡、分類不是收入分類 | 403／400，訊息說明原因 | 換信用卡帳戶、用 `list_categories include_income` 選收入分類 |
 | 只有 `transaction:write`、`reward:mark` 時改、刪、標記人建的交易 | `agent tokens can only change/mark transactions an agent created; …` | 到 App 改，或重新授權並勾 `transaction:reconcile` |
 | 改交易類型、轉帳對方帳戶、綁定發票 | `agent tokens cannot change a transaction's type; change it in the app` 之類 | 到 App 改 |

@@ -317,3 +317,57 @@ test('list_accounts shows the holding of a stock account', async () => {
   assert.match(r.text, /acc-stock  示範科技  STOCK TWD  balance 1200, 12 shares of 9999 \(TW\), avg cost 95/)
   assert.match(r.text, /acc-bank  Demo Bank  BANK TWD  balance 9000$/m)
 })
+
+// --- deleting a stock trade (stock:delete, delete_transaction) ---
+
+test('delete_transaction says a stock trade needs stock:delete and is always confirmed first', async () => {
+  const server = createZenBillServer(new ZenBillClient(BASE, 'zbat_test'))
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: 'test', version: '0.0.0' })
+  await Promise.all([server.connect(serverSide), client.connect(clientSide)])
+  try {
+    const { tools } = await client.listTools()
+    const del = tools.find((t) => t.name === 'delete_transaction')
+    assert.match(del.description, /stock:delete/)
+    assert.match(del.description, /transaction:reconcile do not cover it/)
+    assert.match(del.description, /holdings X→Y, average cost A→B/)
+    assert.match(del.description, /422/)
+  } finally {
+    await client.close()
+  }
+})
+
+test('delete_transaction on a stock trade relays the holdings impact and never resends', async () => {
+  routes['DELETE /transactions/tx-buy'] = () => ({
+    status: 409,
+    body: {
+      code: 409,
+      message: 'confirmation_required: this write has side effects',
+      data: {
+        code: 'confirmation_required',
+        impact_hash: 'feedc0de',
+        impacts: [{ kind: 'stock_holding', message: '示範科技 持股 12→10、均價 95→94，Demo Bank +200' }],
+      },
+    },
+  })
+  const r = await call('delete_transaction', { transaction_id: 'tx-buy' })
+  assert.equal(r.isError, false)
+  assert.equal(apiCalls('DELETE', '/transactions/tx-buy').length, 1)
+  assert.match(r.text, /持股 12→10、均價 95→94，Demo Bank \+200/)
+  assert.match(r.text, /feedc0de/)
+})
+
+test('delete_transaction passes the backend refusal to replay the remaining trades through', async () => {
+  const message = '刪除後，2026-12-05 的賣出會賣超'
+  routes['DELETE /transactions/tx-buy'] = () => refuse(422, message)
+  const r = await call('delete_transaction', { transaction_id: 'tx-buy', confirm: 'feedc0de' })
+  assert.equal(r.isError, true)
+  assert.equal(r.text, `ZenBill returned 422: ${message}`)
+})
+
+test('delete_transaction on a stock trade without stock:delete relays insufficient_scope', async () => {
+  routes['DELETE /transactions/tx-buy'] = () => refuse(403, 'missing required scope: stock:delete')
+  const r = await call('delete_transaction', { transaction_id: 'tx-buy' })
+  assert.equal(r.isError, true)
+  assert.match(r.text, /stock:delete/)
+})

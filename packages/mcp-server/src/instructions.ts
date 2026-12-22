@@ -14,7 +14,7 @@ Tool groups and the scope each needs (a missing scope returns "insufficient_scop
 - Personal transactions: list_transactions, get_transaction (transaction:read); find_similar_transactions, create_expense, update_agent_expense, delete_agent_expense (transaction:write); update_transaction and delete_transaction change agent-created rows with transaction:write and the user's own rows with transaction:reconcile (elevated); set_billing_deferred, create_card_income (transaction:reconcile).
 - Rewards: list_reward_progress, get_reward_plan_progress, get_reward_summary, get_reward_recommendations, list_reward_plans, list_merchant_groups, list_benefit_sets (reward:read); mark_reward_plan (reward:mark); create_/update_ plans, groups, benefit sets, record_/delete_benefit_switch (reward:write).
 - Statements: get_statement (statement:read); save_statements, delete_statement (statement:write, elevated).
-- Stocks: search_stocks (account:read); buy_stock, sell_stock (stock:write, elevated).
+- Stocks: search_stocks (account:read); buy_stock, sell_stock (stock:write, elevated); delete a buy or sell with delete_transaction (stock:delete, elevated — transaction:reconcile does not cover it; always confirmed first, impacts show holdings, average cost and the cash account change).
 
 Common flows:
 - Record a shared expense: list_shared_ledgers for ledger_id, then create_shared_expense; repeat the split from the result back to the user.

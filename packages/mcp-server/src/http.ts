@@ -40,6 +40,8 @@ export const AGENT_SCOPES = [
   'reward:write',
   'statement:read',
   'statement:write',
+  'stock:write',
+  'stock:delete',
 ] as const
 
 export const MCP_PATH = '/mcp'

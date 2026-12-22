@@ -32,7 +32,7 @@ test('initialize carries server instructions covering scopes and the confirmatio
     const instructions = client.getInstructions()
     assert.ok(instructions, 'instructions are sent')
     assert.ok(instructions.length < 6000, 'kept short')
-    for (const needle of ['insufficient_scope', 'confirmation_required', 'impact_hash', 'YYYY-MM-DD', 'statement:write', 'stock:write', 'buy_stock']) {
+    for (const needle of ['insufficient_scope', 'confirmation_required', 'impact_hash', 'YYYY-MM-DD', 'statement:write', 'stock:write', 'buy_stock', 'stock:delete']) {
       assert.ok(instructions.includes(needle), `mentions ${needle}`)
     }
   } finally {

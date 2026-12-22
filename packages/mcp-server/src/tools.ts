@@ -891,6 +891,15 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
       }),
     )
 
+  const STOCK_DELETE_RULE =
+    '股票買賣紀錄（buy_stock／sell_stock 或 App 的買入／賣出）需要 stock:delete（高權限；transaction:write、' +
+    'transaction:reconcile 都不夠），而且一律兩段式。Deleting a stock buy or sell needs stock:delete (elevated; ' +
+    'transaction:write and transaction:reconcile do not cover it) and always comes back with confirmation_required ' +
+    'first: the impacts list holdings X→Y, average cost A→B and the bank/cash account ±N, because the stock account ' +
+    'is replayed from the remaining trades and the cash side is refunded or charged back. The backend refuses (422, ' +
+    'with the reason) when the remaining trades cannot be replayed — e.g. a later sell would sell more than is held, ' +
+    'or a trade note cannot be read; tell the user the reason, do not retry. '
+
   const DELETE_DESCRIPTION =
     '刪除交易（餘額還原）。' +
     RECONCILE_LIMIT +
@@ -898,6 +907,7 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
     'to a shared expense deletes that shared expense too (settled or not; the Sheet row disappears and the partner ' +
     'is notified), a row used as a settlement payment clears that settled state, and a linked invoice stays and ' +
     'becomes unrecorded again. ' +
+    STOCK_DELETE_RULE +
     CONFIRM_RULE
 
   server.tool('delete_transaction', DELETE_DESCRIPTION, deleteShape, deleteTransaction)

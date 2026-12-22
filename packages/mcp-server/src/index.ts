@@ -19,7 +19,8 @@ function readConfig(): { baseUrl: string; token: string } {
         '  docker exec -it zenbill_api /app/agent_token issue --user <uuid> --name claude-code --scopes shared_ledger:read,shared_expense:write\n' +
         '  (personal expenses & reward progress: add transaction:write,account:read,merchant:write,reward:read,reward:mark)\n' +
         '  (reward plans, 權益組, 切換紀錄, 通路群組: add reward:read,reward:write)\n' +
-        '  (credit card reconcile and statements, elevated: add transaction:read,transaction:reconcile,statement:read,statement:write)',
+        '  (credit card reconcile and statements, elevated: add transaction:read,transaction:reconcile,statement:read,statement:write)\n' +
+        '  (stock trades, elevated: add account:read,stock:write; deleting a trade: stock:delete)',
     )
     process.exit(1)
   }
