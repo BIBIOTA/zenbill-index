@@ -132,6 +132,16 @@ export const AGENT_SCOPE_CATALOGUE = {
     elevated: true,
   },
 
+  // === 股票買賣 ===
+  'stock:write': {
+    label: '買賣股票',
+    description: '從你的銀行或現金帳戶扣款買股、賣股入帳，會改變持股和帳戶餘額。',
+    isWrite: true,
+    affectsBalance: true,
+    issued: true,
+    elevated: true,
+  },
+
   // === 第 2 期：唯讀擴充（尚未簽發） ===
   'invoice:read': {
     label: '查看發票',

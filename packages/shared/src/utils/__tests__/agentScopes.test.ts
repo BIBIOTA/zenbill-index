@@ -24,24 +24,37 @@ const PHASE1: KnownAgentScope[] = [
   'reward:write',
 ]
 const RECONCILE: KnownAgentScope[] = ['transaction:read', 'statement:read', 'transaction:reconcile', 'statement:write']
+const STOCK: KnownAgentScope[] = ['stock:write']
 const PHASE2: KnownAgentScope[] = ['invoice:read', 'tpass:read', 'stock:read']
 
 describe('AGENT_SCOPE_CATALOGUE', () => {
   it('covers phase-1 and reconcile scopes as issued and the remaining phase-2 read scopes as not yet issued', () => {
-    for (const s of [...PHASE1, ...RECONCILE]) expect(AGENT_SCOPE_CATALOGUE[s].issued, s).toBe(true)
+    for (const s of [...PHASE1, ...RECONCILE, ...STOCK]) expect(AGENT_SCOPE_CATALOGUE[s].issued, s).toBe(true)
     for (const s of PHASE2) {
       expect(AGENT_SCOPE_CATALOGUE[s].issued, s).toBe(false)
       expect(AGENT_SCOPE_CATALOGUE[s].isWrite, s).toBe(false)
     }
-    expect(Object.keys(AGENT_SCOPE_CATALOGUE).sort()).toEqual([...PHASE1, ...RECONCILE, ...PHASE2].sort())
+    expect(Object.keys(AGENT_SCOPE_CATALOGUE).sort()).toEqual([...PHASE1, ...RECONCILE, ...STOCK, ...PHASE2].sort())
   })
 
-  it('marks only transaction:reconcile and statement:write as elevated (ADR 0007)', () => {
+  it('marks only transaction:reconcile, statement:write and stock:write as elevated (ADR 0007)', () => {
     const elevated = Object.entries(AGENT_SCOPE_CATALOGUE)
       .filter(([, e]) => e.elevated)
       .map(([s]) => s)
       .sort()
-    expect(elevated).toEqual(['statement:write', 'transaction:reconcile'])
+    expect(elevated).toEqual(['statement:write', 'stock:write', 'transaction:reconcile'])
+  })
+
+  it('stock:write reads as 買賣股票 and explains it moves holdings and cash balances', () => {
+    const e = AGENT_SCOPE_CATALOGUE['stock:write']
+    expect(e).toEqual({
+      label: '買賣股票',
+      description: '從你的銀行或現金帳戶扣款買股、賣股入帳，會改變持股和帳戶餘額。',
+      isWrite: true,
+      affectsBalance: true,
+      issued: true,
+      elevated: true,
+    })
   })
 
   it('transaction:reconcile explains what it can touch and that cascading deletes are confirmed first', () => {
@@ -89,17 +102,18 @@ describe('AGENT_SCOPE_CATALOGUE', () => {
       'reward:write',
       'shared_expense:write',
       'statement:write',
+      'stock:write',
       'transaction:reconcile',
       'transaction:write',
     ])
   })
 
-  it('only transaction:write and transaction:reconcile affect account balances', () => {
+  it('only transaction:write, transaction:reconcile and stock:write affect account balances', () => {
     const balance = Object.entries(AGENT_SCOPE_CATALOGUE)
       .filter(([, e]) => e.affectsBalance)
       .map(([s]) => s)
       .sort()
-    expect(balance).toEqual(['transaction:reconcile', 'transaction:write'])
+    expect(balance).toEqual(['stock:write', 'transaction:reconcile', 'transaction:write'])
   })
 
   it('transaction:write reads as 新增支出 and explains balance + own-expense limits (ADR 0005)', () => {
@@ -190,8 +204,9 @@ describe('isAgentScopePreselected', () => {
   })
 
   it('never pre-selects elevated scopes, even when the client asked for them', () => {
-    const requested = ['transaction:reconcile', 'statement:write', 'transaction:read']
+    const requested = ['transaction:reconcile', 'statement:write', 'stock:write', 'transaction:read']
     expect(isAgentScopePreselected('transaction:reconcile', requested)).toBe(false)
+    expect(isAgentScopePreselected('stock:write', requested)).toBe(false)
     expect(isAgentScopePreselected('statement:write', requested)).toBe(false)
     expect(isAgentScopePreselected('transaction:read', requested)).toBe(true)
   })

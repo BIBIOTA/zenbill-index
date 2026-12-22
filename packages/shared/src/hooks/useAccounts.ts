@@ -104,6 +104,26 @@ export function selectableAccounts<T extends { id: string; archived_at?: string 
   return accounts.filter((a) => !isAccountArchived(a) || keep.has(a.id))
 }
 
+/**
+ * 可以記一般交易（支出／收入／轉帳、商家預設帳戶、共同支出付款、TPASS 扣款）的帳戶：非股票帳戶。
+ * 股票帳戶的餘額是「持股 × 股價」，只能透過買入／賣出變動；後端也會拒絕。
+ */
+export function isTransactableAccount(account: { type: string }): boolean {
+  return account.type !== 'STOCK'
+}
+
+/**
+ * 「選一個記帳帳戶」的選單：`selectableAccounts`（排除封存，`keepIds` 保留封存帳戶）再排除股票帳戶。
+ * `keepIds` 不會留下股票帳戶 —— 股票交易走唯讀的股票明細，不會進到一般表單。
+ * 交易篩選器、帳戶頁、儀表板要看得到股票帳戶，別用這個。
+ */
+export function transactableAccounts<T extends { id: string; type: string; archived_at?: string | null }>(
+  accounts: T[],
+  keepIds: Array<string | null | undefined> = [],
+): T[] {
+  return selectableAccounts(accounts, keepIds).filter(isTransactableAccount)
+}
+
 export function useRefreshStockPrices() {
   const api = getApiClient()
   const qc = useQueryClient()
