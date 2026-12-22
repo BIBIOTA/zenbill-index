@@ -14,17 +14,20 @@ Tool groups and the scope each needs (a missing scope returns "insufficient_scop
 - Personal transactions: list_transactions, get_transaction (transaction:read); find_similar_transactions, create_expense, update_agent_expense, delete_agent_expense (transaction:write); update_transaction and delete_transaction change agent-created rows with transaction:write and the user's own rows with transaction:reconcile (elevated); set_billing_deferred, create_card_income (transaction:reconcile).
 - Rewards: list_reward_progress, get_reward_plan_progress, get_reward_summary, get_reward_recommendations, list_reward_plans, list_merchant_groups, list_benefit_sets (reward:read); mark_reward_plan (reward:mark); create_/update_ plans, groups, benefit sets, record_/delete_benefit_switch (reward:write).
 - Statements: get_statement (statement:read); save_statements, delete_statement (statement:write, elevated).
+- Stocks: search_stocks (account:read); buy_stock, sell_stock (stock:write, elevated).
 
 Common flows:
 - Record a shared expense: list_shared_ledgers for ledger_id, then create_shared_expense; repeat the split from the result back to the user.
 - Record a personal expense: list_accounts (and list_categories / list_merchants when the user named them), find_similar_transactions to avoid a duplicate, then create_expense.
 - Card questions ("how much reward is left", "which card to use"): list_reward_progress or get_reward_recommendations.
 - Statement reconcile: list_transactions for the card's cycle, compare with the user's statement, change rows with update_transaction, then save_statements.
+- Buy or sell stock: list_accounts for the bank/cash account (and the STOCK account if already held; search_stocks for a new symbol), confirm shares, price and account with the user, then buy_stock / sell_stock.
 
 Rules across tools:
 - Look IDs up with the list_ tools; never guess an ID or reuse one from another user.
 - Dates are YYYY-MM-DD in Asia/Taipei. Amounts are plain numbers in the account's currency, no symbols or thousands separators.
 - confirmation_required is not an error: nothing was written. Show every impact to the user word for word, and only after they agree call again with confirm set to the impact_hash. Never send confirm on your own.
-- Agents can only record EXPENSE (plus card cashback with transaction:reconcile); transfers, income and invoice links are done in the ZenBill app. When a tool says something can only be done in the app, tell the user so instead of working around it.
+- Agents can only record EXPENSE (plus card cashback with transaction:reconcile) and stock trades (buy_stock / sell_stock); other transfers, income and invoice links are done in the ZenBill app. When a tool says something can only be done in the app, tell the user so instead of working around it.
+- STOCK accounts never take an ordinary transaction: expenses, edits and transfers on them are refused (422). They change only through buy_stock / sell_stock, which always name the bank or cash account paying or receiving; pick another account for anything else.
 - Lists may come back marked as truncated; say so rather than presenting a partial total as complete.
 - Do the reads the user asks for directly; for writes, confirm amounts, accounts and dates with the user first unless they already stated them.`

@@ -33,6 +33,11 @@
  * recorded; 刷卡建議 (which card to use). Nothing here deletes a plan, a
  * 權益組 or a 通路群組 — those stay in the app.
  *
+ * Stocks (stock:write, elevated; search with account:read): search symbols,
+ * buy and sell, always naming the bank or cash account the money comes from or
+ * goes to. A STOCK account never takes an ordinary transaction; recording an
+ * existing holding without cash flow stays in the app.
+ *
  * What is absent here is defence in depth, not the defence itself: the server
  * enforces every one of these limits independently, so nothing in this file is
  * load-bearing for safety.
@@ -53,6 +58,8 @@ import {
   type RewardSummary,
   type SplitMethod,
   type StatementRow,
+  type StockMarket,
+  type StockSearchResult,
   type Transaction,
   type UpdatePersonalExpenseBody,
 } from './client.js'
@@ -77,6 +84,7 @@ import {
 } from './rewardFormat.js'
 import { benefitNames, formatMerchant, formatTransaction, needsBenefitNames } from './transactionFormat.js'
 import { formatSharedExpenseLine } from './sharedExpenseFormat.js'
+import { formatStockAccountHolding, formatStockSearch, formatStockTrade } from './stockFormat.js'
 import { SERVER_INSTRUCTIONS } from './instructions.js'
 import { TOOL_ANNOTATIONS } from './toolAnnotations.js'
 
@@ -92,6 +100,9 @@ export interface ToolHooks {
   onApiError?: (error: ZenBillApiError) => string | undefined
 }
 
+/** A tool refusing its input before anything is sent; the message goes to the agent as is. */
+class ToolInputError extends Error {}
+
 /** Renders a tool result, turning a refusal into a readable explanation. */
 async function replyWith(hooks: ToolHooks, produce: () => Promise<string>) {
   try {
@@ -100,7 +111,9 @@ async function replyWith(hooks: ToolHooks, produce: () => Promise<string>) {
     const text =
       error instanceof ZenBillApiError
         ? (hooks.onApiError?.(error) ?? error.message)
-        : `Unexpected failure: ${(error as Error).message}`
+        : error instanceof ToolInputError
+          ? error.message
+          : `Unexpected failure: ${(error as Error).message}`
     return { content: [{ type: 'text' as const, text }], isError: true }
   }
 }
@@ -152,6 +165,11 @@ const WALLET_RULE =
   'Tap-to-pay (Apple Pay, Samsung Pay …) or a QR wallet: pick that wallet. Physical card swipe/insert, ' +
   'bank transfer or cash: leave it out. The account\'s default wallet is NOT applied automatically, and neither ' +
   'is the merchant\'s default wallet (shown by list_merchants) — consult it, but you decide.'
+
+/** Why a STOCK account never takes an ordinary transaction, for the tools that write one. */
+const STOCK_ACCOUNT_RULE =
+  '股票帳戶不能記一般交易，只能用 buy_stock／sell_stock 變動。STOCK accounts are refused (422): their balance is ' +
+  'shares × price and only changes through buy_stock / sell_stock — pick another account.'
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const dateParam = (what: string) =>
@@ -556,7 +574,8 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
   server.tool(
     'list_accounts',
     '列出帳戶（id、類型、幣別、目前餘額）。List the user\'s accounts with id, type, currency and current balance — ' +
-      'use it to find the account_id for create_expense (a card may have separate TWD and JPY accounts). Read-only.',
+      'use it to find the account_id for create_expense (a card may have separate TWD and JPY accounts). ' +
+      'STOCK accounts also show shares held and average cost; they are only for buy_stock / sell_stock. Read-only.',
     {
       include_archived: z.boolean().optional().describe('Also list archived accounts (default false)'),
     },
@@ -568,7 +587,11 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
           .map((a) => {
             const closing = a.closing_day ? `, closes day ${a.closing_day}` : ''
             const archived = a.archived_at ? ' [archived]' : ''
-            return `${a.id}  ${a.name}  ${a.type} ${a.currency}  balance ${a.balance}${closing}${archived}`
+            const holding = formatStockAccountHolding(a)
+            return (
+              `${a.id}  ${a.name}  ${a.type} ${a.currency}  balance ${a.balance}${closing}` +
+              `${holding ? `, ${holding}` : ''}${archived}`
+            )
           })
           .join('\n')
       }),
@@ -693,6 +716,8 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
     '新增一筆個人支出（記入後扣帳戶餘額）。' +
       AGENT_WRITE_LIMIT +
       ' Record one EXPENSE on an account; the balance moves with it. ' +
+      STOCK_ACCOUNT_RULE +
+      ' ' +
       AMOUNT_RULE +
       ' ' +
       WALLET_RULE +
@@ -833,6 +858,8 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
     'a 延到下期 mark is NOT cleared (the reply reminds you when the row is still deferred — clear it with ' +
     'set_billing_deferred), and changing the amount of a row that belongs to a shared expense does NOT change ' +
     'the shared split. Tell the user these before writing when they apply. ' +
+    STOCK_ACCOUNT_RULE +
+    ' ' +
     AMOUNT_RULE +
     ' ' +
     WALLET_RULE
@@ -1031,6 +1058,131 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
         }
         await client.setRewardMark(plan_id, transaction_id, mark === 'included')
         return `Marked ${transaction_id} as ${mark === 'included' ? 'counted (計入)' : 'not counted (不計入)'} in plan ${plan_id}.`
+      }),
+  )
+
+  // --- Stocks (stock:write, elevated; search with account:read) ---
+
+  const STOCK_TRADE_RULE =
+    '需要 stock:write（高權限）。Needs stock:write (elevated). Trades today at the price given (no back-dating, no ' +
+    'fees or tax). The cash account is required and must be a bank or cash account, not a STOCK account (422). ' +
+    'The cash account moves by shares × price_per_share in its own currency without conversion, so use one in the ' +
+    'stock\'s currency (TW → TWD, US → USD). Only call after the user confirmed shares, price and account.'
+
+  /** The holding already open for this symbol, so a second buy goes into it instead of a new stock account. */
+  const sameSymbol = (a: string, b: string) => {
+    const norm = (s: string) => s.trim().toUpperCase().replace(/\.(TW|TWO)$/, '')
+    return norm(a) === norm(b)
+  }
+
+  server.tool(
+    'search_stocks',
+    '查股票代號。Search stock symbols by code or name, for buy_stock. market TW (台股) or US; omitted searches ' +
+      'both. Needs account:read. Read-only.',
+    {
+      q: z.string().min(1).describe('Code or name, e.g. 2330 or 台積電, AAPL or Apple'),
+      market: z.enum(['TW', 'US']).optional().describe('TW or US; omit to search both'),
+    },
+    async ({ q, market }) =>
+      reply(async () => {
+        const markets: StockMarket[] = market ? [market] : ['TW', 'US']
+        const settled = await Promise.allSettled(markets.map((m) => client.searchStocks(q, m)))
+        const results: StockSearchResult[] = []
+        for (const r of settled) if (r.status === 'fulfilled') results.push(...r.value)
+        if (results.length === 0) {
+          const failed = settled.find((r) => r.status === 'rejected')
+          if (failed) throw failed.reason
+        }
+        return formatStockSearch(results, q)
+      }),
+  )
+
+  server.tool(
+    'buy_stock',
+    '買股票：從銀行或現金帳戶扣款，增加持股並更新均價。Buy stock, paid from a bank or cash account ' +
+      '(from_account_id). For a stock already held pass its STOCK account_id (list_accounts); for a new one pass ' +
+      'stock_symbol + stock_market (+ stock_name) from search_stocks — a symbol already held without account_id is ' +
+      'refused, so the holding is not split. ' +
+      STOCK_TRADE_RULE +
+      ' The reply gives the amount paid, the cash account balance, shares held, average cost and the stock account balance.',
+    {
+      account_id: z.string().optional().describe('STOCK account UUID from list_accounts, to add to that holding'),
+      stock_symbol: z.string().max(20).optional().describe('Symbol from search_stocks, for a stock not held yet'),
+      stock_market: z.enum(['TW', 'US']).optional().describe('TW or US, with stock_symbol'),
+      stock_name: z.string().optional().describe('Name from search_stocks; becomes the new stock account\'s name'),
+      shares: z.number().positive().describe('Shares bought (fractions allowed)'),
+      price_per_share: z.number().positive().describe('Price per share in the stock\'s currency'),
+      from_account_id: z.string().describe('Bank or cash account UUID the money comes from (required)'),
+    },
+    async ({ account_id, stock_symbol, stock_market, stock_name, shares, price_per_share, from_account_id }) =>
+      reply(async () => {
+        let symbol = stock_symbol
+        let market = stock_market
+        if (account_id) {
+          if (!symbol || !market) {
+            let held
+            try {
+              held = await client.getAccount(account_id)
+            } catch (error) {
+              throw new ToolInputError(
+                `Could not read account ${account_id} to fill stock_symbol and stock_market ` +
+                  `(${(error as Error).message}); call again with stock_symbol and stock_market as well.`,
+              )
+            }
+            if (held.type !== 'STOCK' || !held.stock_symbol || (held.stock_market !== 'TW' && held.stock_market !== 'US')) {
+              throw new ToolInputError(`${account_id} is not a stock account; pick a STOCK account from list_accounts.`)
+            }
+            symbol = symbol || held.stock_symbol
+            market = market || (held.stock_market as StockMarket)
+          }
+        } else {
+          if (!symbol || !market) {
+            throw new ToolInputError(
+              'Give account_id (a STOCK account already held) or stock_symbol + stock_market (from search_stocks).',
+            )
+          }
+          const accounts = await optional(() => client.listAccounts())
+          const existing = accounts?.find(
+            (a) => a.type === 'STOCK' && !a.archived_at && a.stock_market === market && sameSymbol(a.stock_symbol ?? '', symbol!),
+          )
+          if (existing) {
+            throw new ToolInputError(
+              `The user already holds ${existing.stock_symbol} in ${existing.name} (${existing.id}); ` +
+                'call again with account_id set to it so the shares join that holding.',
+            )
+          }
+        }
+        const stock = await client.buyStock({
+          ...(account_id ? { account_id } : {}),
+          stock_symbol: symbol!,
+          stock_market: market!,
+          ...(stock_name ? { stock_name } : {}),
+          shares,
+          price_per_share,
+          from_account_id,
+        })
+        const cash = await optional(() => client.getAccount(from_account_id))
+        return formatStockTrade({ side: 'buy', shares, price_per_share, stock, cash_account_id: from_account_id, cash })
+      }),
+  )
+
+  server.tool(
+    'sell_stock',
+    '賣股票：減少持股，賣得的錢存入銀行或現金帳戶。Sell shares of a STOCK account (list_accounts shows shares held) ' +
+      'into a bank or cash account (to_account_id). ' +
+      STOCK_TRADE_RULE +
+      ' The reply gives the amount received, the cash account balance, shares left, average cost and the stock account balance.',
+    {
+      account_id: z.string().describe('STOCK account UUID from list_accounts'),
+      shares: z.number().positive().describe('Shares sold, at most the shares held'),
+      price_per_share: z.number().positive().describe('Price per share in the stock\'s currency'),
+      to_account_id: z.string().describe('Bank or cash account UUID the money goes to (required)'),
+    },
+    async ({ account_id, shares, price_per_share, to_account_id }) =>
+      reply(async () => {
+        const stock = await client.sellStock({ account_id, shares, price_per_share, to_account_id })
+        const cash = await optional(() => client.getAccount(to_account_id))
+        return formatStockTrade({ side: 'sell', shares, price_per_share, stock, cash_account_id: to_account_id, cash })
       }),
   )
 

@@ -1,6 +1,6 @@
 # @zenbill/mcp-server
 
-透過 MCP 讓 AI Agent 用自然語言操作 ZenBill 的**共同記帳**，以及（另簽 scope 後）記**個人支出**、查**回饋方案進度**，和（高權限 scope）做**信用卡對帳**、存**帳單**。
+透過 MCP 讓 AI Agent 用自然語言操作 ZenBill 的**共同記帳**，以及（另簽 scope 後）記**個人支出**、查**回饋方案進度**，和（高權限 scope）做**信用卡對帳**、存**帳單**、**買賣股票**。
 
 ```
 「記一筆昨天跟 Momo 吃飯 800 對半分」
@@ -29,6 +29,7 @@
 | 能 | 不能 |
 |---|---|
 | 列出帳戶、商家、分類、行動支付 | 新增 TRANSFER、綁發票；新增 INCOME（信用卡回饋例外，見下節）；新增／刪除行動支付 |
+| | 把支出記到**股票帳戶**、把交易改到股票帳戶（422；股票帳戶只能用 `buy_stock`／`sell_stock` 變動） |
 | 新建商家 | 修改／刪除**人建的**交易（除非另有 `transaction:reconcile`，見下節） |
 | 新增 **EXPENSE**（餘額同步更新） | 對人建的交易做回饋方案標記（除非另有 `transaction:reconcile`） |
 | 修改／刪除 **agent 自己建的**支出 | 刪除或複製回饋方案、權益組、通路群組 |
@@ -53,6 +54,18 @@
 **兩段式確認**：刪除有連帶效果的交易、覆蓋或刪除手動帳單時，第一次呼叫**不會動資料**，工具回 `confirmation_required`、每項影響的中文說明與 `impact_hash`。agent 必須把影響原樣告訴使用者，**使用者同意後**才可以帶 `confirm: "<impact_hash>"` 再呼叫一次；禁止自動帶 `confirm` 重送。兩次之間影響變了，會再回一次新的清單和 hash。
 
 修改人建交易**直接寫入**，不需確認；但行為和 App 一致：不會自動清「延到下期」（工具回應會提醒）、屬於共同支出的交易改金額**不會**同步分攤金額。
+
+### 股票（`stock:write`，高權限）
+
+`stock:write` 是**高權限**（授權頁標籤「買賣股票」）：買賣會改變持股和銀行／現金帳戶餘額。查股票代號只需 `account:read`。
+
+| 能 | 不能 |
+|---|---|
+| （`account:read`）查股票代號（台股、美股） | 不指定扣款／入帳帳戶就買賣（「計入既有持股」「賣出不入帳」只在 App） |
+| （`stock:write`）買股：從銀行或現金帳戶扣款，加進既有持股或建立新的股票帳戶 | 用股票帳戶當扣款／入帳帳戶（422） |
+| （`stock:write`）賣股：減少持股，賣得的錢存入銀行或現金帳戶 | 補記過去日期的買賣、手續費、證交稅 |
+
+股票帳戶的餘額是「持股 × 股價」，不是交易累加出來的，所以一般支出、收入、轉帳都**不能**記在股票帳戶上（後端回 422）。
 
 這些限制**由後端強制執行**。這個 MCP server 不提供帳本寫入工具、工具參數也不暴露 `payment_account_id` 之類的欄位，但那只是縱深防禦——安全性不依賴這一層。
 
@@ -230,7 +243,7 @@ docker exec -it zenbill_api /app/agent_token issue \
 | scope | 開放 |
 |---|---|
 | `transaction:write` | 新增 EXPENSE、改刪 agent 建的交易、查相似交易、讀分類 |
-| `account:read` | 列出／讀取帳戶、列出行動支付 |
+| `account:read` | 列出／讀取帳戶、列出行動支付、查股票代號 |
 | `merchant:write` | 列出、新建商家 |
 | `reward:read` | 方案與進度 |
 | `reward:mark` | 對 agent 建的交易做計入標記（`create_expense` 的 `reward_plan_ids` 需要） |
@@ -239,6 +252,7 @@ docker exec -it zenbill_api /app/agent_token issue \
 | `transaction:reconcile` **（高權限）** | 修改／刪除人建交易（不能改類型、轉帳對方、發票；刪除有連帶效果要確認）、標記延到下期、對任何交易做方案標記、信用卡回饋 INCOME |
 | `statement:read` | 查信用卡某期帳單、最近一期已結帳帳單 |
 | `statement:write` **（高權限）** | 整批存帳單、刪帳單（覆蓋或刪除手動帳單要確認） |
+| `stock:write` **（高權限）** | 買股、賣股（扣款／入帳帳戶必填，不能是股票帳戶） |
 
 `reward:read` 也涵蓋權益組、切換紀錄、通路群組與刷卡建議（`/reward-recommendations`）。
 
@@ -293,8 +307,8 @@ initialize 會回傳 server `instructions`（`src/instructions.ts`）：工具�
 
 | 類別 | 工具 | hint |
 |---|---|---|
-| 唯讀（18 個） | `list_*`、`get_*`、`find_similar_transactions` | `readOnlyHint` |
-| 新增 | `create_*` | 三個 hint 都是 false |
+| 唯讀（19 個） | `list_*`、`get_*`、`find_similar_transactions`、`search_stocks` | `readOnlyHint` |
+| 新增 | `create_*`、`buy_stock`、`sell_stock` | 三個 hint 都是 false |
 | 修改，重複執行結果相同 | `update_*`、`set_billing_deferred`、`mark_reward_plan`、`record_benefit_switch` | `idempotentHint` |
 | 刪除或覆蓋 | `delete_*`、`save_statements` | `destructiveHint`、`idempotentHint` |
 
@@ -313,13 +327,13 @@ initialize 會回傳 server `instructions`（`src/instructions.ts`）：工具�
 
 | 工具 | 參數 | 用途 |
 |---|---|---|
-| `list_accounts` | `include_archived?` | 帳戶 id、類型、幣別、餘額、結帳日 |
+| `list_accounts` | `include_archived?` | 帳戶 id、類型、幣別、餘額、結帳日；股票帳戶另附持股、代號、均價 |
 | `list_merchants` | `query?`、`limit?` | 搜尋商家，附預設分類／帳戶／國家／行動支付／預設權益（有 `reward:read` 時顯示權益名稱） |
 | `list_wallets` | — | 列出行動支付（id、名稱），供 `wallet_id` 使用；agent 不能新增或刪除 |
 | `create_merchant` | `name`、`default_category_id?`、`default_account_id?`、`default_country?` | 新建商家（同名回 400）；不能設預設權益（到 App 設） |
 | `list_categories` | `include_income?` | 支出分類樹 |
 | `find_similar_transactions` | `account_id`、`date`、`amount` | 查重複：同帳戶、同日、`amount` 或 `original_amount` 相同；有指定權益的交易附「權益：X（手動指定）」 |
-| `create_expense` | `account_id`、`date`、`amount`、`category_id?`、`merchant_id?`、`wallet_id?`、`note?`、`original_amount?`、`original_currency?`、`exchange_rate?`、`country_override?`、`reward_plan_ids?` | 新增 EXPENSE；逐一標記方案計入，回報標記結果、新餘額、寫入後各方案進度 |
+| `create_expense` | `account_id`、`date`、`amount`、`category_id?`、`merchant_id?`、`wallet_id?`、`note?`、`original_amount?`、`original_currency?`、`exchange_rate?`、`country_override?`、`reward_plan_ids?` | 新增 EXPENSE；逐一標記方案計入，回報標記結果、新餘額、寫入後各方案進度。股票帳戶回 422 |
 | `update_agent_expense` | 同 `update_transaction` | **舊名**，請改用 `update_transaction`（同一個工具） |
 | `delete_agent_expense` | 同 `delete_transaction` | **舊名**，請改用 `delete_transaction`（同一個工具） |
 | `list_reward_progress` | `account_id?`、`offset?`（需 `account_id`） | 方案進度總覽：已刷、上限、剩餘可刷、預估回饋 |
@@ -342,6 +356,16 @@ initialize 會回傳 server `instructions`（`src/instructions.ts`）：工具�
 | `get_statement` | `statement:read` | `account_id` + `cycle_end` 或 `latest_closed: true` | 週期、繳款日、應繳（帳單或預估）、預估、差額、已繳、剩餘、帳單欄位與來源 |
 | `save_statements` | `statement:write` | `statements[]`（1–50 列：`account_id`、`cycle_end`、`amount_due`、`minimum_due?`、`due_date?`、`statement_date?`、`previous_balance?`、`payments_credited?`、`new_charges?`、`note?`）、`dry_run?`、`confirm?`、`idempotency_key?` | 全有或全無、每列整列取代；回應每列附應繳 vs 預估與差額、通知狀態。覆蓋手動帳單要確認 |
 | `delete_statement` | `statement:write` | `account_id`、`cycle_end`、`confirm?` | 刪某期帳單；手動帳單要確認 |
+
+股票（查詢需 `account:read`；買賣需 `stock:write`，高權限）：
+
+| 工具 | 參數 | 用途 |
+|---|---|---|
+| `search_stocks` | `q`、`market?`（`TW`／`US`，不給則兩邊都查） | 每行「代號  名稱  市場」；唯讀 |
+| `buy_stock` | `account_id?`（既有股票帳戶）或 `stock_symbol` + `stock_market` + `stock_name?`；`shares`、`price_per_share`、`from_account_id`（必填） | 從銀行／現金帳戶扣款買股。給 `account_id` 時代號與市場由工具從帳戶補上；沒給 `account_id` 但已持有同代號時工具會拒絕並指出該帳戶，避免同一檔拆成兩個股票帳戶。回應：扣款帳戶與金額、扣款後餘額、交易後持股、均價、股票帳戶餘額 |
+| `sell_stock` | `account_id`、`shares`、`price_per_share`、`to_account_id`（必填） | 賣股入帳。回應：入帳帳戶與金額、入帳後餘額、剩餘持股、均價、股票帳戶餘額（賣光標「position closed」） |
+
+買賣以當下時間記錄、不含手續費與證交稅；扣款／入帳帳戶的金額是「股數 × 單價」，**不做匯率換算**，所以美股要用美元帳戶（幣別不同時回應會提醒）。
 
 回饋方案設定、權益與通路群組（`reward:read`；寫入需 `reward:write`）：
 
@@ -388,6 +412,8 @@ partner 會看到資料從 Sheet 上消失，而那既不是他本人的操作�
 | 端點不開放給 agent | `not available to agent tokens` | 這件事只能在 App 裡做 |
 | 刪除已連動交易的明細 | `linked to a personal transaction; delete it from the ZenBill app instead` | 到 App 刪除該筆 |
 | 新增 TRANSFER，或沒有 `transaction:reconcile` 時新增 INCOME | `agent tokens can only record expenses (EXPENSE); …` | 到 App 記；信用卡回饋用 `create_card_income` |
+| 把支出記到股票帳戶、把交易改到股票帳戶 | `stock accounts can only change through stock buy/sell — 股票帳戶只能用 buy_stock／sell_stock 變動；請換一個帳戶` | 換一個帳戶；買賣股票用 `buy_stock`／`sell_stock` |
+| 買賣股票沒給扣款／入帳帳戶，或給的是股票帳戶 | `agent tokens must name the cash account of a stock trade: …`／`stock accounts can only change through stock buy/sell` | 指定銀行或現金帳戶 |
 | 回饋收入記在非信用卡、分類不是收入分類 | 403／400，訊息說明原因 | 換信用卡帳戶、用 `list_categories include_income` 選收入分類 |
 | 只有 `transaction:write`、`reward:mark` 時改、刪、標記人建的交易 | `agent tokens can only change/mark transactions an agent created; …` | 到 App 改，或重新授權並勾 `transaction:reconcile` |
 | 改交易類型、轉帳對方帳戶、綁定發票 | `agent tokens cannot change a transaction's type; change it in the app` 之類 | 到 App 改 |

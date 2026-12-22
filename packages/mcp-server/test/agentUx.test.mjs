@@ -32,7 +32,7 @@ test('initialize carries server instructions covering scopes and the confirmatio
     const instructions = client.getInstructions()
     assert.ok(instructions, 'instructions are sent')
     assert.ok(instructions.length < 6000, 'kept short')
-    for (const needle of ['insufficient_scope', 'confirmation_required', 'impact_hash', 'YYYY-MM-DD', 'statement:write']) {
+    for (const needle of ['insufficient_scope', 'confirmation_required', 'impact_hash', 'YYYY-MM-DD', 'statement:write', 'stock:write', 'buy_stock']) {
       assert.ok(instructions.includes(needle), `mentions ${needle}`)
     }
   } finally {
@@ -40,7 +40,7 @@ test('initialize carries server instructions covering scopes and the confirmatio
   }
 })
 
-test('every tool carries annotations, and exactly the 18 read tools are read-only', async () => {
+test('every tool carries annotations, and exactly the 19 read tools are read-only', async () => {
   const client = await connect()
   try {
     const { tools } = await client.listTools()
@@ -51,8 +51,8 @@ test('every tool carries annotations, and exactly the 18 read tools are read-onl
       assert.ok(t.annotations.title, `${t.name} has a title`)
     }
     const readOnly = tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name)
-    assert.equal(readOnly.length, 18)
-    for (const name of readOnly) assert.match(name, /^(list_|get_|find_similar_transactions$)/)
+    assert.equal(readOnly.length, 19)
+    for (const name of readOnly) assert.match(name, /^(list_|get_|find_similar_transactions$|search_stocks$)/)
 
     const destructive = tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort()
     assert.deepEqual(destructive, [
@@ -63,6 +63,13 @@ test('every tool carries annotations, and exactly the 18 read tools are read-onl
       'delete_transaction',
       'save_statements',
     ])
+    for (const name of ['buy_stock', 'sell_stock']) {
+      const a = tools.find((t) => t.name === name)?.annotations
+      assert.ok(a, `${name} is registered`)
+      assert.equal(a.readOnlyHint, false, `${name} writes`)
+      assert.equal(a.destructiveHint, false, `${name} is not destructive`)
+      assert.equal(a.idempotentHint, false, `${name} trades again when called twice`)
+    }
     for (const t of tools) {
       if (/^(list_|get_)/.test(t.name)) assert.equal(t.annotations.readOnlyHint, true, `${t.name} reads`)
       if (/^(create_|update_|delete_)/.test(t.name)) assert.equal(t.annotations.readOnlyHint, false, `${t.name} writes`)

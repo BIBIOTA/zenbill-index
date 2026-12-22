@@ -93,6 +93,45 @@ export interface Account {
   balance: number
   closing_day: number | null
   archived_at: string | null
+  /** STOCK accounts only (empty or zero on the others). */
+  stock_symbol?: string
+  stock_market?: string
+  shares_held?: number
+  avg_cost_price?: number
+  last_price?: number
+}
+
+// --- Stocks (stock:write; search with account:read) ---
+
+export type StockMarket = 'TW' | 'US'
+
+export interface StockSearchResult {
+  symbol: string
+  name: string
+  market: string
+}
+
+/**
+ * POST /accounts/stocks/buy. Either account_id (a stock account already held)
+ * or a new holding; stock_symbol and stock_market are required by the API
+ * either way. from_account_id is required for agent tokens.
+ */
+export interface BuyStockBody {
+  account_id?: string
+  stock_symbol: string
+  stock_market: StockMarket
+  stock_name?: string
+  shares: number
+  price_per_share: number
+  from_account_id: string
+}
+
+/** POST /accounts/stocks/sell. to_account_id is required for agent tokens. */
+export interface SellStockBody {
+  account_id: string
+  shares: number
+  price_per_share: number
+  to_account_id: string
 }
 
 export interface Merchant {
@@ -756,6 +795,21 @@ export class ZenBillClient {
 
   async getAccount(accountId: string): Promise<Account> {
     return this.request<Account>('GET', `/accounts/${accountId}`)
+  }
+
+  async searchStocks(q: string, market: StockMarket): Promise<StockSearchResult[]> {
+    const query = new URLSearchParams({ q, market })
+    return this.request<StockSearchResult[]>('GET', `/accounts/stocks/search?${query}`)
+  }
+
+  /** Buys and returns the stock account after the trade. */
+  async buyStock(body: BuyStockBody): Promise<Account> {
+    return this.request<Account>('POST', '/accounts/stocks/buy', body)
+  }
+
+  /** Sells and returns the stock account after the trade. */
+  async sellStock(body: SellStockBody): Promise<Account> {
+    return this.request<Account>('POST', '/accounts/stocks/sell', body)
   }
 
   async listMerchants(): Promise<Merchant[]> {

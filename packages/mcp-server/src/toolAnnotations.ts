@@ -64,6 +64,11 @@ export const TOOL_ANNOTATIONS: Record<string, ToolAnnotations> = {
   create_card_income: { ...CREATE, title: '記信用卡回饋收入' },
   mark_reward_plan: { ...SET, title: '標記回饋方案' },
 
+  // 股票
+  search_stocks: { ...READ, title: '查股票代號' },
+  buy_stock: { ...CREATE, title: '買股票' },
+  sell_stock: { ...CREATE, title: '賣股票' },
+
   // 帳單
   get_statement: { ...READ, title: '查看帳單' },
   save_statements: { ...DESTRUCTIVE, title: '存帳單' },
