@@ -1,7 +1,7 @@
 ---
 title: 共同帳本：調整順序與封存
 labels: [ready-for-agent]
-status: in-progress
+status: released
 created: 2026-12-22
 ---
 
