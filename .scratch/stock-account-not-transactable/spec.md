@@ -1,7 +1,7 @@
 ---
 title: 股票帳戶不能記一般交易；MCP 開放買賣股票
 labels: [ready-for-agent]
-status: ready
+status: done
 created: 2026-12-22
 ---
 
@@ -85,6 +85,16 @@ prod 現況（2026-12-22 查）：碰到股票帳戶的交易共 13 筆（11 INC
   - 工具 annotations：買賣是寫入、非破壞性。
 - **專屬錯誤訊息**：`create_expense`、`update_agent_expense`、`update_transaction` 碰到股票帳戶時，回給 agent 的訊息要說明原因和下一步：「股票帳戶只能用 buy_stock／sell_stock 變動；請換一個帳戶。」
 - `instructions.ts` 和 README：加上股票帳戶的規則和三個新工具；更新「Agents can only record EXPENSE…」那段。
+
+### 追加（2026-12-22 第二輪 grilling，Q18–Q26）：刪除股票買賣紀錄會重算持股
+
+- **重算**：刪掉一筆買賣（備註 `Buy|Sell <n> shares of <symbol> @ <price>`，含「計入既有持股」的 INCOME）後，用該股票帳戶**剩下的**買賣紀錄依 `occurred_at`（同時間再依 `created_at`）重算 `shares_held` 和 `avg_cost_price`：買入用加權平均，賣出不改均價。不改 schema。
+- **拒絕刪除（422，寫明原因）**：剩下的紀錄有任何一筆備註解析不了，或重算過程中持股變成負數（例如刪掉買入後，之後的賣出變成賣超）。
+- **現金那一邊**沿用現有的刪除邏輯（買入加回、賣出扣回）。**股票帳戶**的 `balance` 改成「重算後的持股 × `last_price`」；持股歸零時，`balance` 和均價都設成 0。全部在同一個 DB transaction 內完成。
+- **新 scope `stock:delete`**：高權限、預設不勾選，和 `stock:write` 互相獨立。授權頁標籤「刪除股票買賣紀錄」，說明「刪除買賣紀錄時，會一併重算持股、均價，並把錢退回或扣回銀行帳戶。」
+- **agent 刪除**：沿用 `delete_transaction`。碰到股票買賣時，usecase 改成檢查 `stock:delete`（不看 `transaction:reconcile`）；缺權限時，錯誤訊息要說明缺哪一個。（`delete_agent_expense` 在 MCP 只是 `delete_transaction` 的別名，打同一個 API，規則相同：只有 `stock:delete` 能刪，`transaction:write`／`transaction:reconcile` 都不行。）
+- **兩段式確認**：照 ADR 0007，第一次呼叫回 `confirmation_required`，影響說明列出「持股 X→Y、均價 A→B、<帳戶> ±N」，使用者同意後才真的刪。
+- **App／Web**：刪除股票交易前的警告改成「會一併調整持股和均價，並退回或扣回扣款帳戶的金額」；後端回 422 時，把原因顯示出來。commit 用 `fix`。
 
 ### 不做的事
 
