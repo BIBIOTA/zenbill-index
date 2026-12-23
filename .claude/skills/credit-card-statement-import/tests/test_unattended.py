@@ -834,6 +834,50 @@ class ExtractionTest(unittest.TestCase):
                     unattended.main()
         self.assertEqual(json.loads(errors.getvalue())["error_code"], "COMBINED_SUBTOTAL_MISMATCH")
 
+    ESUN_TEXT = (
+        "12/21      12/21   熊本熊卡日本消費回饋                       TWD        -84\n"
+        "                   卡號：1234-XXXX-XXXX-0001（熊本熊－範例－正卡）\n"
+        "11/25      11/27   範例支付                                   TWD        888\n"
+        "                   卡號：1234-XXXX-XXXX-0002（Unicard－正卡）\n"
+        "11/29      12/03   範例拉麵                                   TWD        160\n"
+        "                   本期合計：                     TWD        964\n"
+        "                   卡號：1234-XXXX-XXXX-0001（熊本熊－範例－正卡）\n"
+        " 11/20   11/26   EXAMPLE APP   JP   SHIBUYA-KU    11/23   JPY       200.00   JPY      200.00\n"
+        "                   本期合計：                     JPY   200.00\n"
+    )
+
+    def test_esun_subtotals_cli_emits_verified_parts(self):
+        output = io.StringIO()
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as source:
+            source.write(self.ESUN_TEXT)
+            source.flush()
+            argv = [
+                "unattended.py", "esun-subtotals", "--input", source.name,
+                "--total", "TWD=964", "--total", "JPY=200.00",
+            ]
+            with mock.patch("sys.argv", argv), redirect_stdout(output):
+                unattended.main()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["parts"], [
+            {"currency": "TWD", "card_last4": "0001", "amount_due": "804"},
+            {"currency": "TWD", "card_last4": "0002", "amount_due": "160"},
+            {"currency": "JPY", "card_last4": "0001", "amount_due": "200"},
+        ])
+
+    def test_esun_subtotals_cli_mismatch_is_a_safe_error(self):
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as source:
+            source.write(self.ESUN_TEXT)
+            source.flush()
+            argv = [
+                "unattended.py", "esun-subtotals", "--input", source.name,
+                "--total", "TWD=1000", "--total", "JPY=200",
+            ]
+            errors = io.StringIO()
+            with mock.patch("sys.argv", argv), redirect_stdout(io.StringIO()), mock.patch("sys.stderr", errors):
+                with self.assertRaises(SystemExit):
+                    unattended.main()
+        self.assertEqual(json.loads(errors.getvalue())["error_code"], "COMBINED_SUBTOTAL_MISMATCH")
+
     def test_taishin_subtotals_cli_emits_verified_parts(self):
         text = """
                     Richart卡 (卡號末四碼:0101)

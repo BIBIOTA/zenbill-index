@@ -203,7 +203,15 @@ python3 $U extract-text --bank "$BANK_ID" --statement-month "$YYYY_MM" --input "
   python3 $U ctbc-subtotals --input "$TEXT_PATH" --total "$DECLARED_TOTAL"
   ```
 
-  兩個工具都只接受 `matches: true` 的 `parts`，依 `card_last4` 用 `account-hints` 對到帳戶；不得由 agent 自行心算或推測。交易列、金額欄或總額核對失敗時整份 `permanent_error`、零寫入。中信只有一張卡時不必跑（回 `statement is not multi-card`）。
+- 玉山帳單（每個繳款幣別一個區塊：上期繳款、銀行層級的回饋／費用列、各卡「卡號：…（卡名－…）」區段、「本期合計」）一律執行，單卡也一樣；同樣存成 run-scoped 暫存檔，每個繳款幣別帶一次帳單摘要的 `本期新增款項`：
+
+  ```bash
+  python3 $U esun-subtotals --input "$TEXT_PATH" --total TWD=<台幣本期新增> --total JPY=<日幣本期新增>
+  ```
+
+  區段之前的回饋列（如「熊本熊卡日本消費回饋」）歸到描述裡寫到卡名的那一張；沒寫到或寫到兩張回 `CARD_MAPPING_AMBIGUOUS`。`上期未繳餘額` 不為 0 回 `COMBINED_CARRYOVER`。`parts` 每列帶 `currency`，依 `card_last4`＋`currency` 對 `account-hints`（同一張熊本熊卡的台幣、日幣是兩個帳戶）。
+
+  這些工具都只接受 `matches: true` 的 `parts`，依 `card_last4`（玉山再加 `currency`）用 `account-hints` 對到帳戶；不得由 agent 自行心算或推測。交易列、金額欄或總額核對失敗時整份 `permanent_error`、零寫入。中信只有一張卡時不必跑（回 `statement is not multi-card`）。
 - 整合帳單先執行 `combined`；差額不為零或差額歸屬需判斷就整份 `permanent_error`，不得沿用互動模式的人工差額決策。
 - 一封 PDF 的所有列放入同一份 batch JSON；JSON 不得含密碼、完整卡號或帳單全文。
 

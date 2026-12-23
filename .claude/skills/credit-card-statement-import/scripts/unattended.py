@@ -24,6 +24,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from ctbc_subtotals import CtbcSubtotalError
 from ctbc_subtotals import parse_card_subtotals as parse_ctbc_subtotals
+from esun_subtotals import EsunSubtotalError
+from esun_subtotals import parse_card_subtotals as parse_esun_subtotals
 from taishin_subtotals import TaishinSubtotalError, parse_card_subtotals
 
 
@@ -758,6 +760,27 @@ def cmd_ctbc_subtotals(args):
     print(json.dumps(result, ensure_ascii=False))
 
 
+def _currency_totals(values):
+    totals = {}
+    for value in values:
+        currency, sep, amount = value.partition("=")
+        currency = currency.strip().upper()
+        if not sep or not currency or currency in totals:
+            raise UnattendedError("INVALID_INPUT", "--total must be CURRENCY=AMOUNT, once per currency")
+        totals[currency] = Decimal(amount.strip().replace(",", ""))
+    return totals
+
+
+def cmd_esun_subtotals(args):
+    with open(args.input, encoding="utf-8") as source:
+        text = source.read()
+    try:
+        result = parse_esun_subtotals(text, _currency_totals(args.total))
+    except EsunSubtotalError as exc:
+        raise UnattendedError(exc.code, str(exc)) from exc
+    print(json.dumps(result, ensure_ascii=False))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -810,6 +833,14 @@ def main():
     ctbc.add_argument("--input", required=True, help="extract-text output path")
     ctbc.add_argument("--total", required=True, help="declared 本期新增 TWD total")
     ctbc.set_defaults(func=cmd_ctbc_subtotals)
+
+    esun = sub.add_parser("esun-subtotals")
+    esun.add_argument("--input", required=True, help="extract-text output path")
+    esun.add_argument(
+        "--total", required=True, action="append",
+        help="declared 本期新增款項 per payment currency, e.g. TWD=2803; repeat per currency",
+    )
+    esun.set_defaults(func=cmd_esun_subtotals)
 
     args = parser.parse_args()
     try:
