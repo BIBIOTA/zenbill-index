@@ -1,7 +1,7 @@
 ---
 title: 股票帳戶不能記一般交易；MCP 開放買賣股票
 labels: [ready-for-agent]
-status: ready
+status: done
 created: 2026-12-22
 ---
 

@@ -4,17 +4,17 @@
 
 **Blocked by:** 01、02、03、04、06、07
 
-**Status:** in progress（dev 驗收完成，上線中）
+**Status:** done（2026-12-23 上線 v1.3.1；待使用者在 prod 重新授權 agent）
 
 - [x] dev：App 和 Web 的交易、商家、共同支出、TPASS 選單都看不到股票帳戶；篩選器仍然看得到（W1–W2、W6、P1–P3）
 - [x] dev：直接打 API 把支出記到股票帳戶 → 422，餘額沒變（A1–A2）
 - [x] dev：從帳戶頁買入和賣出仍正常（包括「計入既有持股」）；扣款帳戶不能選股票帳戶（A3–A5、A11、W3、P4）
 - [x] dev MCP：重新授權並勾選「買賣股票」；`search_stocks` → `buy_stock` → `sell_stock` 跑一輪，持股、均價、銀行餘額都正確；沒勾的 token 收到 `insufficient_scope`（M1、M4–M5；沒勾的情況由 backend 測試涵蓋）
 - [x] dev MCP：`create_expense` 指到股票帳戶時，收到專屬錯誤訊息（M2）
-- [ ] push 前：四個 repo 切回 master／main 並 merge；`df` 確認磁碟空間
-- [ ] 上 prod；確認 App 版號只升小版號
+- [x] push 前：四個 repo 切回 master／main 並 merge；`df` 確認磁碟空間（先裝 macOS 更新騰出空間，push 前 30 GB）
+- [x] 上 prod；確認 App 版號只升小版號（v1.3.0 → v1.3.1；OAuth metadata 已列出 stock:write、stock:delete）
 - [ ] prod：重新授權 agent，勾選 `stock:write`
-- [ ] spec 的 status 改成 done；更新 memory
+- [x] spec 的 status 改成 done；更新 memory
 
 追加（06／07）：
 - [x] dev：刪除一筆買入、一筆賣出，持股、均價、銀行餘額都正確；刪了會賣超的那筆被拒，且有顯示原因（A6–A8 API、W4 Web；App 用同一支 API 和共用的錯誤文字，只確認了刪除入口和唯讀頁 P5）
