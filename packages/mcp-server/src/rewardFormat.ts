@@ -299,10 +299,14 @@ function planReward(p: RecommendationPlan): string {
 /**
  * 「≈ 20 TWD」: the reward in the query currency. Always for a 點 plan; for
  * cash only when the plan counts in another currency. Null without
- * reward_value (no amount, or an older API).
+ * reward_value (older API). Without an amount, 「≈ 1.5%」 from value_rate
+ * for a point plan.
  */
 function planValue(p: RecommendationPlan, currency: string | null): string | null {
-  if (p.reward == null || p.reward_value == null || !currency) return null
+  if (p.reward == null) {
+    return p.value_rate != null && p.status !== 'capped' ? `≈ ${formatRate(p.value_rate)}` : null
+  }
+  if (p.reward_value == null || !currency) return null
   if (p.unit_label !== '點' && p.currency.toUpperCase() === currency.toUpperCase()) return null
   return `≈ ${amount(p.reward_value)} ${currency}`
 }

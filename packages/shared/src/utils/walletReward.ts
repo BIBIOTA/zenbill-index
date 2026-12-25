@@ -15,6 +15,7 @@ import type {
 } from '../types/index.ts'
 import { formatRewardMoney, rewardCurrencyPrefix } from './rewardProgress.ts'
 import { formatRecommendationPlanReward } from './rewardRecommendation.ts'
+import { formatRewardRate } from './rewardSummary.ts'
 import { cardBaseName } from './spendingCountry.ts'
 
 /** 名稱對照表的一列（行動支付、帳戶）。 */
@@ -39,9 +40,17 @@ export function formatRecommendationPlanValue(
   return `≈ ${formatRewardMoney(plan.reward_value, currency)}`
 }
 
-/** 方案列右側的完整文字：「40 點（≈ NT$20）」；沒有折合金額時同 `formatRecommendationPlanReward`。 */
+/**
+ * 方案列右側的完整文字：有金額「40 點（≈ NT$20）」；沒金額的點數方案「3.0%（≈ 1.5%）」；
+ * 沒有折合值時同 `formatRecommendationPlanReward`。
+ */
 export function formatRecommendationPlanDetail(plan: RecommendationPlan, currency: string | null): string {
   const base = formatRecommendationPlanReward(plan)
+  if (plan.reward == null) {
+    return plan.value_rate != null && plan.status !== 'capped'
+      ? `${base}（≈ ${formatRewardRate(plan.value_rate)}）`
+      : base
+  }
   const value = formatRecommendationPlanValue(plan, currency)
   return value ? `${base}（${value}）` : base
 }

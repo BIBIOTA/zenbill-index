@@ -547,6 +547,8 @@ export interface RecommendationPlan {
   point_type?: { id: string; name: string; value: number; currency: string } | null
   /** reward in the query currency (points × value, converted); null without an amount. */
   reward_value?: number | null
+  /** rate converted by the point type's value; only without an amount, for a point plan not capped. */
+  value_rate?: number | null
 }
 
 export interface RecommendationBenefit {

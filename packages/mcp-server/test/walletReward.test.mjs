@@ -341,6 +341,16 @@ test('formatRecommendation ignores reward_value without an amount', () => {
   assert.doesNotMatch(text, /≈/)
 })
 
+test('formatRecommendation shows the converted rate of a point plan without an amount', () => {
+  const combo = {
+    ...recommendation.combos[0],
+    reward_amount: null,
+    plans: [{ ...recommendation.combos[0].plans[1], reward: null, reward_value: null, value_rate: 0.01, status: 'counted', remaining_spend: null }],
+  }
+  const text = formatRecommendation({ ...recommendation, amount: null, currency: null, combos: [combo] })
+  assert.match(text, /- \[支付回饋\] X 支付 2%：2%（≈ 1%）\n/)
+})
+
 test('formatRecommendation marks the combo ≈ when a point type is in another currency', () => {
   const plans = [{ ...recommendation.combos[0].plans[1], point_type: { id: 'pt-y', name: 'Y', value: 1, currency: 'JPY' } }]
   const text = formatRecommendation({ ...recommendation, combos: [{ ...recommendation.combos[0], plans }] })

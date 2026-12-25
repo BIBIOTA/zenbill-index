@@ -277,6 +277,8 @@ export interface RecommendationPlan {
   point_type?: RecommendationPointType | null
   /** `reward` 折合成查詢幣別的金額（點數 × 每點價值、再換匯）；沒輸入金額時 null */
   reward_value?: number | null
+  /** 沒輸入金額、方案有點數種類且未封頂時才有：`rate` 折合成每消費 1 元的回饋價值 */
+  value_rate?: number | null
 }
 
 export type RecommendationPlanSource = 'card' | 'wallet'

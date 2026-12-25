@@ -53,6 +53,13 @@ describe('formatRecommendationPlanDetail', () => {
     expect(formatRecommendationPlanDetail(plan({ reward: 10, reward_value: 10 }), 'TWD')).toBe('NT$10')
     expect(formatRecommendationPlanDetail(plan({ reward: null, rate: 0.03, unit_label: '點' }), null)).toBe('3.0%')
   })
+  it('without an amount a point plan shows its converted rate「3.0%（≈ 1.5%）」', () => {
+    expect(formatRecommendationPlanDetail(plan({ reward: null, rate: 0.03, unit_label: '點', value_rate: 0.015 }), null))
+      .toBe('3.0%（≈ 1.5%）')
+    expect(formatRecommendationPlanDetail(
+      plan({ reward: null, rate: 0.03, unit_label: '點', status: 'capped', value_rate: 0.015 }), null,
+    )).toBe('0.0%')
+  })
 })
 
 describe('isWalletRewardPlan', () => {
