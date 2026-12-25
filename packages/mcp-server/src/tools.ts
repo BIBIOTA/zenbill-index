@@ -53,6 +53,7 @@ import {
   type BenefitSet,
   type Category,
   type RewardPlanBody,
+  type RewardPointType,
   type RewardProgress,
   type RewardProgressTransaction,
   type RewardSummary,
@@ -75,6 +76,7 @@ import {
   formatBenefitSet,
   formatBenefitSwitch,
   formatMerchantGroup,
+  formatPointType,
   formatRecommendation,
   formatRewardPlan,
   mergeBenefitSetUpdate,
@@ -325,8 +327,14 @@ async function progressForDay(client: ZenBillClient, planId: string, day: string
 // --- Reward setup (reward:read / reward:write) ---
 
 const REWARD_WRITE_LIMIT =
-  '需要 reward:write。不能刪除方案、權益組或通路群組（到 App 刪）。Needs reward:write; plans, 權益組 and 通路群組 ' +
-  'cannot be deleted by an agent — that stays in the app.'
+  '需要 reward:write。不能刪除方案、權益組、通路群組或點數種類（到 App 刪）。Needs reward:write; plans, 權益組, ' +
+  '通路群組 and 點數種類 cannot be deleted by an agent — that stays in the app.'
+
+const WALLET_PLAN_NOTE =
+  ' 支付回饋方案（owner_type wallet）＝行動支付自己給的回饋（例如 X 支付的點數），在刷卡建議裡疊加在綁定那張卡的方案上；' +
+  '銀行給的「用 X 支付加碼」仍是卡的方案（owner_type account），用 wallet_ids 指定。' +
+  ' A 支付回饋方案 (owner_type wallet) is the 行動支付\'s own reward, stacked on the card it is bound to; a bank\'s ' +
+  'bonus for paying with a wallet is still a card plan with wallet_ids.'
 
 const PERIOD_TYPES = ['billing_cycle', 'calendar_month', 'calendar_quarter', 'whole_validity'] as const
 const uuidList = (what: string) => z.array(z.string()).describe(what)
@@ -335,7 +343,7 @@ const uuidList = (what: string) => z.array(z.string()).describe(what)
 const planFieldDocs = {
   rate: 'Reward rate as a decimal: 0.03 = 3%, 0.005 = 0.5%',
   cap_amount: 'Reward cap per period, in unit_label (元 or 點) — the reward, not the spend; omit/null = no cap',
-  unit_label: '元 (cash, default) or 點 (points, counted 1:1)',
+  unit_label: '元 (cash, default) or 點 (points: valued by point_type_id, else 1 點 = 1 unit of currency)',
   currency: 'ISO 4217 the plan counts spend in, e.g. TWD (foreign spend is converted)',
   period_type:
     'When the cap resets: billing_cycle (the card statement), calendar_month, calendar_quarter, whole_validity (once for starts_on~ends_on)',
@@ -347,27 +355,53 @@ const planFieldDocs = {
   inclusion_mode:
     'auto (default: matching expenses count) or manual (nothing counts until marked — for accounts that mix e.g. card swipes and scan-to-pay)',
   note: 'Free-text note, e.g. the bank\'s conditions that cannot be modelled',
-  account_ids: 'Account UUIDs (list_accounts) sharing this plan\'s cap — usually a card\'s TWD and foreign accounts',
-  merchant_ids: '指定商家 merchant UUIDs (list_merchants). 指定商家/群組 OR 指定行動支付: either matching counts',
+  account_ids:
+    'Card plan: account UUIDs (list_accounts) sharing this plan\'s cap — usually a card\'s TWD and foreign accounts (≥ 1). ' +
+    'Leave out for a 支付回饋方案',
+  merchant_ids:
+    '指定商家 merchant UUIDs (list_merchants). With designation_mode any (default) 指定商家/群組 OR 指定行動支付 counts',
   excluded_merchant_ids: '排除商家 merchant UUIDs',
-  wallet_ids: '指定行動支付 wallet UUIDs (list_wallets)',
-  excluded_wallet_ids: '排除行動支付 wallet UUIDs',
+  wallet_ids: '指定行動支付 wallet UUIDs (list_wallets) — card plans only (a bank\'s bonus for paying with that wallet)',
+  excluded_wallet_ids: '排除行動支付 wallet UUIDs — card plans only',
   benefit_id:
     '所屬權益 UUID (list_benefit_sets): the plan only counts while that 權益 is selected. account_ids must be within that 權益組\'s accounts. Omit/null = always applies (e.g. base reward)',
   day_condition: 'any (default), weekday (平日, non-holidays) or holiday (假日: weekends + national holidays; 補班日 are weekdays)',
   merchant_group_ids: '指定通路群組 UUIDs (list_merchant_groups), combined with merchant_ids',
   excluded_merchant_group_ids: '排除通路群組 UUIDs; a group cannot be both designated and excluded',
+  owner_type:
+    '歸屬：account（卡的方案，預設）或 wallet（支付回饋方案：行動支付自己給的回饋）。account (card plan, default) or ' +
+    'wallet (支付回饋方案: the wallet\'s own reward). A wallet plan takes owner_wallet_ids, no account_ids, benefit_id, ' +
+    'wallet_ids or excluded_wallet_ids',
+  owner_wallet_ids: '歸屬行動支付 wallet UUIDs (list_wallets) of a 支付回饋方案 (≥ 1)',
+  bound_account_ids:
+    '限定綁定卡：支付回饋方案只在用這些帳戶綁該支付付款時計入；空＝綁哪張都算。帳單週期（billing_cycle）的支付回饋方案必須給，' +
+    '且結帳日相同。Accounts the wallet must be paying from for a 支付回饋方案 to count; empty = any. Required when ' +
+    'period_type is billing_cycle (the cards must share a closing day)',
+  designation_mode:
+    '指定條件：any（任一符合，預設）或 all（全部符合：指定商家／群組 且 指定行動支付都要命中，兩側都設定時才有差別）。' +
+    'any (default: merchant side OR wallet side) or all (both must match)',
+  point_type_id:
+    '點數種類 UUID (list_point_types)：只能用在 unit_label 點 的方案，刷卡建議以它的每點價值折合。Only for unit_label 點; ' +
+    'null/omitted = 1 點 counts as 1 unit of currency',
 } as const
+
+const OWNER_TYPES = ['account', 'wallet'] as const
+
+const ACCEPTED_WALLETS_APP_ONLY =
+  '收款支付（商家／群組收哪些行動支付）只能在 ZenBill App／Web 設定，這裡不會送。The 收款支付 (which wallets a ' +
+  'merchant takes) is set in the app only; this tool never sends it.'
+const DESIGNATION_MODES = ['any', 'all'] as const
 
 /** Looks names up best-effort, so outputs show names instead of bare UUIDs. */
 async function rewardNames(client: ZenBillClient) {
-  const [accounts, merchants, groups, wallets, sets, plans] = await Promise.all([
+  const [accounts, merchants, groups, wallets, sets, plans, pointTypes] = await Promise.all([
     optional(() => client.listAccounts()),
     optional(() => client.listMerchants()),
     optional(() => client.listMerchantGroups()),
     optional(() => client.listWallets()),
     optional(() => client.listBenefitSets()),
     optional(() => client.listRewardPlans()),
+    optional(() => client.listRewardPointTypes()),
   ])
   const toNames = (rows?: { id: string; name: string }[]): Names => new Map((rows ?? []).map((r) => [r.id, r.name]))
   return {
@@ -377,8 +411,21 @@ async function rewardNames(client: ZenBillClient) {
     wallets: toNames(wallets),
     plans: toNames(plans),
     sets: sets ?? [],
+    pointTypes: pointTypes ?? [],
     merchantList: merchants,
   }
+}
+
+/** Finds a 點數種類 by UUID or name (exact, then case-insensitive); an unknown one lists them all. */
+function resolvePointType(types: RewardPointType[], ref: string): RewardPointType {
+  const needle = ref.trim()
+  const hit =
+    types.find((t) => t.id === needle) ??
+    types.find((t) => t.name === needle) ??
+    types.find((t) => t.name.toLowerCase() === needle.toLowerCase())
+  if (hit) return hit
+  const all = types.map(formatPointType).join('\n') || '(none)'
+  throw new Error(`No point type matches「${ref}」. 點數種類:\n${all}`)
 }
 
 /**
@@ -1405,11 +1452,15 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
 
   server.tool(
     'list_reward_plans',
-    '列出回饋方案設定（回饋率、上限、期間、帳戶、所屬權益、日期條件、指定／排除商家與群組）。List reward plan ' +
-      'settings — rate, cap, period, accounts, 所屬權益, 日期條件, designated/excluded merchants, groups and wallets — ' +
-      'by name. For progress (spent / remaining) use list_reward_progress. Read-only (reward:read).',
+    '列出回饋方案設定（回饋率、上限、期間、帳戶或支付回饋歸屬、所屬權益、日期條件、指定／排除商家與群組、指定條件、點數種類）。' +
+      'List reward plan settings — rate, cap, period, accounts (or, for a 支付回饋方案, the 行動支付 and 限定綁定卡), ' +
+      '所屬權益, 日期條件, designated/excluded merchants, groups and wallets, 指定條件全部符合, 點數種類 — by name. ' +
+      'For progress (spent / remaining) use list_reward_progress. Read-only (reward:read).',
     {
-      account_id: z.string().optional().describe('Only plans covering this account'),
+      account_id: z
+        .string()
+        .optional()
+        .describe('Only plans covering this account (card plans on it, and 支付回饋方案 bound to it)'),
       query: z.string().optional().describe('Substring of the plan name'),
     },
     async ({ account_id, query }) =>
@@ -1417,7 +1468,9 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
         const [plans, names] = await Promise.all([client.listRewardPlans(), rewardNames(client)])
         const needle = query?.trim().toLowerCase()
         const rows = plans.filter(
-          (p) => (!account_id || p.account_ids.includes(account_id)) && (!needle || p.name.toLowerCase().includes(needle)),
+          (p) =>
+            (!account_id || p.account_ids.includes(account_id) || (p.bound_account_ids ?? []).includes(account_id)) &&
+            (!needle || p.name.toLowerCase().includes(needle)),
         )
         if (rows.length === 0) return 'No reward plans matched.'
         return rows.map((p) => formatRewardPlan(p, names)).join('\n')
@@ -1429,7 +1482,8 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
     '新增回饋方案。' +
       REWARD_WRITE_LIMIT +
       ' Create a reward plan. A bank\'s "base + bonus" is two plans (they stack). Only call after the user confirmed ' +
-      'the terms; the reply restates the plan.',
+      'the terms; the reply restates the plan.' +
+      WALLET_PLAN_NOTE,
     {
       name: z.string().min(1).max(100).describe('Plan name, e.g. "CUBE 樂饗購 3%"'),
       rate: z.number().positive().max(1).describe(planFieldDocs.rate),
@@ -1444,7 +1498,7 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
       min_single_amount: z.number().positive().optional().describe(planFieldDocs.min_single_amount),
       inclusion_mode: z.enum(['auto', 'manual']).optional().describe(planFieldDocs.inclusion_mode),
       note: z.string().optional().describe(planFieldDocs.note),
-      account_ids: uuidList(planFieldDocs.account_ids).min(1),
+      account_ids: uuidList(planFieldDocs.account_ids).optional(),
       merchant_ids: uuidList(planFieldDocs.merchant_ids).optional(),
       excluded_merchant_ids: uuidList(planFieldDocs.excluded_merchant_ids).optional(),
       wallet_ids: uuidList(planFieldDocs.wallet_ids).optional(),
@@ -1453,6 +1507,11 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
       day_condition: z.enum(['any', 'weekday', 'holiday']).optional().describe(planFieldDocs.day_condition),
       merchant_group_ids: uuidList(planFieldDocs.merchant_group_ids).optional(),
       excluded_merchant_group_ids: uuidList(planFieldDocs.excluded_merchant_group_ids).optional(),
+      owner_type: z.enum(OWNER_TYPES).optional().describe(planFieldDocs.owner_type),
+      owner_wallet_ids: uuidList(planFieldDocs.owner_wallet_ids).optional(),
+      bound_account_ids: uuidList(planFieldDocs.bound_account_ids).optional(),
+      designation_mode: z.enum(DESIGNATION_MODES).optional().describe(planFieldDocs.designation_mode),
+      point_type_id: z.string().optional().describe(planFieldDocs.point_type_id),
     },
     async (args) =>
       reply(async () => {
@@ -1468,7 +1527,10 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
       ' Change a reward plan — any plan, not only ones an agent created. Give only the fields to change: the API ' +
       'replaces the whole plan, so this tool first reads the plan and merges your fields into it, and every field you ' +
       'leave out stays as it is. A list you give (account_ids, merchant_ids …) REPLACES that list — include the ' +
-      'existing entries you want to keep. null clears cap_amount, starts_on, ends_on, min_single_amount, note or benefit_id.',
+      'existing entries you want to keep. null clears cap_amount, starts_on, ends_on, min_single_amount, note, benefit_id ' +
+      'or point_type_id. Turning a card plan into a 支付回饋方案 means owner_type wallet plus owner_wallet_ids and ' +
+      'account_ids: [] in the same call.' +
+      WALLET_PLAN_NOTE,
     {
       plan_id: z.string().describe('Reward plan UUID from list_reward_plans'),
       name: z.string().min(1).max(100).optional(),
@@ -1484,7 +1546,7 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
       min_single_amount: z.number().positive().nullable().optional().describe(planFieldDocs.min_single_amount),
       inclusion_mode: z.enum(['auto', 'manual']).optional().describe(planFieldDocs.inclusion_mode),
       note: z.string().nullable().optional().describe(planFieldDocs.note),
-      account_ids: uuidList(planFieldDocs.account_ids).min(1).optional(),
+      account_ids: uuidList(planFieldDocs.account_ids).optional(),
       merchant_ids: uuidList(planFieldDocs.merchant_ids).optional(),
       excluded_merchant_ids: uuidList(planFieldDocs.excluded_merchant_ids).optional(),
       wallet_ids: uuidList(planFieldDocs.wallet_ids).optional(),
@@ -1493,6 +1555,11 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
       day_condition: z.enum(['any', 'weekday', 'holiday']).optional().describe(planFieldDocs.day_condition),
       merchant_group_ids: uuidList(planFieldDocs.merchant_group_ids).optional(),
       excluded_merchant_group_ids: uuidList(planFieldDocs.excluded_merchant_group_ids).optional(),
+      owner_type: z.enum(OWNER_TYPES).optional().describe(planFieldDocs.owner_type),
+      owner_wallet_ids: uuidList(planFieldDocs.owner_wallet_ids).optional(),
+      bound_account_ids: uuidList(planFieldDocs.bound_account_ids).optional(),
+      designation_mode: z.enum(DESIGNATION_MODES).optional().describe(planFieldDocs.designation_mode),
+      point_type_id: z.string().nullable().optional().describe(planFieldDocs.point_type_id),
     },
     async ({ plan_id, ...patch }) =>
       reply(async () => {
@@ -1500,6 +1567,76 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
         const current = await client.getRewardPlan(plan_id)
         const updated = await client.updateRewardPlan(plan_id, mergePlanUpdate(current, patch as Partial<RewardPlanBody>))
         return `Updated reward plan:\n${formatRewardPlan(updated, await rewardNames(client))}`
+      }),
+  )
+
+  server.tool(
+    'list_point_types',
+    '列出點數種類（每種點數 1 點值多少）與使用的方案。List 點數種類 — what 1 點 of each kind is worth (1 點 = value ' +
+      'currency) — with the plans using it. 刷卡建議 ranks 點 plans by this value; a 點 plan without one counts ' +
+      '1 點 = 1 unit of its currency. Read-only (reward:read).',
+    {},
+    async () =>
+      reply(async () => {
+        const [types, plans] = await Promise.all([client.listRewardPointTypes(), optional(() => client.listRewardPlans())])
+        if (types.length === 0) return 'No point types.'
+        return types
+          .map((t) => {
+            const using = (plans ?? []).filter((p) => p.point_type_id === t.id).map((p) => p.name)
+            return formatPointType(t) + (using.length ? `\n  used by plans: ${using.join('、')}` : '')
+          })
+          .join('\n')
+      }),
+  )
+
+  server.tool(
+    'create_point_type',
+    '新增點數種類（例如「X 點數，1 點 = 0.5 元」）。' +
+      REWARD_WRITE_LIMIT +
+      ' Create a 點數種類 (name unique per user, ≤ 50 chars): 1 點 = value currency. Then point 點 plans at it with ' +
+      'point_type_id. Only call after the user confirmed the value.',
+    {
+      name: z.string().min(1).max(50).describe('e.g. 「X 點數」'),
+      value: z.number().positive().describe('What 1 點 is worth in currency, e.g. 0.5'),
+      currency: z.string().length(3).optional().describe('ISO 4217 of value; default TWD'),
+    },
+    async ({ name, value, currency }) =>
+      reply(async () => {
+        const pt = await client.createRewardPointType({ name, value, currency: (currency ?? 'TWD').toUpperCase() })
+        return `Created point type:\n${formatPointType(pt)}`
+      }),
+  )
+
+  server.tool(
+    'update_point_type',
+    '修改點數種類：改名、每點價值、幣別。' +
+      REWARD_WRITE_LIMIT +
+      ' Change a 點數種類. The API replaces all three fields, so this tool reads the list first and keeps what you ' +
+      'leave out. A new value re-ranks 刷卡建議 for every plan using it.',
+    {
+      point_type_id: z.string().describe('Point type UUID or name from list_point_types'),
+      name: z.string().min(1).max(50).optional(),
+      value: z.number().positive().optional().describe('What 1 點 is worth in currency'),
+      currency: z.string().length(3).optional().describe('ISO 4217 of value'),
+    },
+    async ({ point_type_id, name, value, currency }) =>
+      reply(async () => {
+        if (name === undefined && value === undefined && currency === undefined) {
+          return 'Nothing to change: pass name, value or currency.'
+        }
+        const types = await client.listRewardPointTypes()
+        let current: RewardPointType
+        try {
+          current = resolvePointType(types, point_type_id)
+        } catch (error) {
+          return (error as Error).message
+        }
+        const pt = await client.updateRewardPointType(current.id, {
+          name: name ?? current.name,
+          value: value ?? current.value,
+          currency: (currency ?? current.currency).toUpperCase(),
+        })
+        return `Updated point type:\n${formatPointType(pt)}`
       }),
   )
 
@@ -1523,7 +1660,8 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
     '新增通路群組。' +
       REWARD_WRITE_LIMIT +
       ' Create a 通路群組 (name unique per user, ≤ 50 chars). A merchant may be in several groups. Plans then ' +
-      'designate or exclude the group via merchant_group_ids / excluded_merchant_group_ids.',
+      'designate or exclude the group via merchant_group_ids / excluded_merchant_group_ids. ' +
+      ACCEPTED_WALLETS_APP_ONLY,
     {
       name: z.string().min(1).max(50).describe('Group name, e.g. 「統一集團」「Unicard 百大」'),
       merchant_ids: uuidList('Member merchant UUIDs from list_merchants').optional(),
@@ -1542,7 +1680,8 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
       REWARD_WRITE_LIMIT +
       ' Rename a 通路群組 and/or add or remove members. The API replaces the whole member list, so this tool reads ' +
       'the group first and applies add_merchant_ids / remove_merchant_ids to the current members; merchant_ids ' +
-      'instead replaces the list outright. Every plan using the group changes with it, past progress included.',
+      'instead replaces the list outright. Every plan using the group changes with it, past progress included. ' +
+      ACCEPTED_WALLETS_APP_ONLY,
     {
       group_id: z.string().describe('Group UUID from list_merchant_groups'),
       name: z.string().min(1).max(50).optional().describe('New name'),
@@ -1717,7 +1856,9 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
     '刷卡建議：這筆刷哪張卡（例如「全聯刷哪張」）。Which card × 行動支付 to pay with, ranked by the estimated reward ' +
       'for this purchase from the user\'s own reward plans: today\'s valid plans and current period, caps and ' +
       'remaining spend applied, 權益 cards ranked by their best 權益 (flagged when a switch is needed), manual-mark ' +
-      'plans flagged, and a foreign-fee reminder abroad. Give merchant_id, or q (a shop name: matched against ' +
+      'plans flagged, and a foreign-fee reminder abroad. 支付回饋方案 (the wallet\'s own reward) stack on the card ' +
+      'and are marked [支付回饋]; 點 plans show their ≈ value in the query currency (點數種類) and rank by it; ' +
+      'combos the merchant\'s 收款支付 rules out are hidden and counted. Give merchant_id, or q (a shop name: matched against ' +
       'list_merchants; with no merchant only plans not limited to merchants count). Without amount only rates are ' +
       'compared. Only advice — never records anything. Needs reward:read (q lookup also uses merchant:write).',
     {

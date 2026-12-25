@@ -383,6 +383,10 @@ export type RewardLocationType = 'any' | 'domestic' | 'overseas' | 'countries'
 export type RewardInclusionMode = 'auto' | 'manual'
 export type RewardDayCondition = 'any' | 'weekday' | 'holiday'
 export type BenefitResolution = 'transaction_date' | 'month_end'
+/** 歸屬: account = 卡的方案, wallet = 支付回饋方案 (the 行動支付's own reward). */
+export type RewardPlanOwnerType = 'account' | 'wallet'
+/** 指定條件: any = 指定商家/群組 OR 指定行動支付; all = both must match (when both are set). */
+export type RewardDesignationMode = 'any' | 'all'
 
 /**
  * Body of POST /reward-plans and PUT /reward-plans/:id. PUT replaces the
@@ -414,6 +418,19 @@ export interface RewardPlanBody {
   /** 通路群組 used as 指定商家 / 排除商家. */
   merchant_group_ids: string[]
   excluded_merchant_group_ids: string[]
+  /*
+   * Optional so a response from a backend without 支付回饋方案 still reads;
+   * planBodyOf always fills them, so a PUT body is complete.
+   */
+  /** Default account. wallet: account_ids, benefit_id, wallet_ids, excluded_wallet_ids stay empty. */
+  owner_type?: RewardPlanOwnerType
+  /** 歸屬行動支付 of a 支付回饋方案 (≥ 1); empty for a card plan. */
+  owner_wallet_ids?: string[]
+  /** 限定綁定卡 of a 支付回饋方案; empty = any card bound to the wallet. */
+  bound_account_ids?: string[]
+  designation_mode?: RewardDesignationMode
+  /** 點數種類 of a 點 plan; null = 1 點 counts as 1 unit of the plan currency. */
+  point_type_id?: string | null
 }
 
 export interface RewardPlan extends RewardPlanBody {
@@ -435,9 +452,30 @@ export interface MerchantGroup {
   updated_at: string
 }
 
+/**
+ * Body of POST/PUT /merchant-groups. Deliberately has no accepted_wallet_ids
+ * (收款支付): the API refuses it from an agent (403), it is set in the app.
+ */
 export interface MerchantGroupBody {
   name: string
   merchant_ids: string[]
+}
+
+/** 點數種類: 1 點 = value currency. */
+export interface RewardPointType {
+  id: string
+  name: string
+  value: number
+  currency: string
+  created_at: string
+  updated_at: string
+}
+
+/** Body of POST /reward-point-types and PUT /reward-point-types/:id (PUT replaces all three). */
+export interface RewardPointTypeBody {
+  name: string
+  value: number
+  currency: string
 }
 
 export interface Benefit {
@@ -504,6 +542,11 @@ export interface RecommendationPlan {
   remaining_spend: number | null
   min_single_amount_note: number | null
   needs_manual_mark: boolean
+  /** card = 卡的方案, wallet = 支付回饋方案; missing (older API) means card. */
+  source?: 'card' | 'wallet'
+  point_type?: { id: string; name: string; value: number; currency: string } | null
+  /** reward in the query currency (points × value, converted); null without an amount. */
+  reward_value?: number | null
 }
 
 export interface RecommendationBenefit {
@@ -541,6 +584,8 @@ export interface Recommendation {
   amount: number | null
   currency: string | null
   combos: RecommendationCombo[]
+  /** Combos left out because the merchant does not take that 行動支付 (收款支付). */
+  hidden_wallet_count?: number
 }
 
 export interface RewardProgress {
@@ -997,6 +1042,19 @@ export class ZenBillClient {
   /** Replaces the whole plan — send a complete body (see RewardPlanBody). */
   async updateRewardPlan(planId: string, body: RewardPlanBody): Promise<RewardPlan> {
     return this.request<RewardPlan>('PUT', `/reward-plans/${planId}`, body)
+  }
+
+  async listRewardPointTypes(): Promise<RewardPointType[]> {
+    return this.request<RewardPointType[]>('GET', '/reward-point-types')
+  }
+
+  async createRewardPointType(body: RewardPointTypeBody): Promise<RewardPointType> {
+    return this.request<RewardPointType>('POST', '/reward-point-types', body)
+  }
+
+  /** Replaces name, value and currency — send all three. */
+  async updateRewardPointType(pointTypeId: string, body: RewardPointTypeBody): Promise<RewardPointType> {
+    return this.request<RewardPointType>('PUT', `/reward-point-types/${pointTypeId}`, body)
   }
 
   async listMerchantGroups(): Promise<MerchantGroup[]> {

@@ -33,10 +33,10 @@
 | | 把支出記到**股票帳戶**、把交易改到股票帳戶（422；股票帳戶只能用 `buy_stock`／`sell_stock` 變動） |
 | 新建商家 | 修改／刪除**人建的**交易（除非另有 `transaction:reconcile`，見下節） |
 | 新增 **EXPENSE**（餘額同步更新） | 對人建的交易做回饋方案標記（除非另有 `transaction:reconcile`） |
-| 修改／刪除 **agent 自己建的**支出 | 刪除或複製回饋方案、權益組、通路群組 |
+| 修改／刪除 **agent 自己建的**支出 | 刪除或複製回饋方案、權益組、通路群組；刪除點數種類 |
 | 查回饋方案進度；對自己建的支出標記計入 | |
-| （`reward:write`）建立／修改**任何**回饋方案、權益組、通路群組 | 刪除人或其他 agent 記的切換紀錄 |
-| （`reward:write`）記切換紀錄（可補記過去）、刪自己記的 | 修改商家（含 `group_ids`；`PUT /merchants` 不開放） |
+| （`reward:write`）建立／修改**任何**回饋方案（含支付回饋方案）、權益組、通路群組、點數種類 | 刪除人或其他 agent 記的切換紀錄 |
+| （`reward:write`）記切換紀錄（可補記過去）、刪自己記的 | 修改商家（含 `group_ids`；`PUT /merchants` 不開放）；設定商家或通路群組的收款支付（`accepted_wallet_ids` 回 403） |
 
 ### 信用卡對帳與帳單（ADR 0007，高權限 scope）
 
@@ -251,7 +251,7 @@ docker exec -it zenbill_api /app/agent_token issue \
 | `merchant:write` | 列出、新建商家 |
 | `reward:read` | 方案與進度 |
 | `reward:mark` | 對 agent 建的交易做計入標記（`create_expense` 的 `reward_plan_ids` 需要） |
-| `reward:write` | 建立／修改回饋方案（任何方案，不能刪、不能複製）、權益組、通路群組；記切換紀錄、刪自己記的切換 |
+| `reward:write` | 建立／修改回饋方案（任何方案，不能刪、不能複製）、權益組、通路群組、點數種類（不能刪）；記切換紀錄、刪自己記的切換 |
 | `transaction:read` | 列出一個帳戶的交易（`cycle_end` 或 `start_date`＋`end_date`）、讀單筆交易（含權益判定來源、所屬共同支出） |
 | `transaction:reconcile` **（高權限）** | 修改／刪除人建交易（不能改類型、轉帳對方、發票；刪除有連帶效果要確認）、標記延到下期、對任何交易做方案標記、信用卡回饋 INCOME |
 | `statement:read` | 查信用卡某期帳單、最近一期已結帳帳單 |
@@ -259,7 +259,7 @@ docker exec -it zenbill_api /app/agent_token issue \
 | `stock:write` **（高權限）** | 買股、賣股（扣款／入帳帳戶必填，不能是股票帳戶） |
 | `stock:delete` **（高權限）** | 用 `delete_transaction` 刪股票買賣紀錄（重算持股、均價，現金帳戶反向；一律先確認） |
 
-`reward:read` 也涵蓋權益組、切換紀錄、通路群組與刷卡建議（`/reward-recommendations`）。
+`reward:read` 也涵蓋權益組、切換紀錄、通路群組、點數種類（`/reward-point-types`）與刷卡建議（`/reward-recommendations`）。
 
 兩組 scope 可以放在同一把 token，也可以分開兩個 MCP server 實例各用一把；工具不會因缺 scope 而消失，只是呼叫時回 `missing required scope`。
 
@@ -312,7 +312,7 @@ initialize 會回傳 server `instructions`（`src/instructions.ts`）：工具�
 
 | 類別 | 工具 | hint |
 |---|---|---|
-| 唯讀（19 個） | `list_*`、`get_*`、`find_similar_transactions`、`search_stocks` | `readOnlyHint` |
+| 唯讀（20 個） | `list_*`、`get_*`、`find_similar_transactions`、`search_stocks` | `readOnlyHint` |
 | 新增 | `create_*`、`buy_stock`、`sell_stock` | 三個 hint 都是 false |
 | 修改，重複執行結果相同 | `update_*`、`set_billing_deferred`、`mark_reward_plan`、`record_benefit_switch` | `idempotentHint` |
 | 刪除或覆蓋 | `delete_*`、`save_statements` | `destructiveHint`、`idempotentHint` |
@@ -372,12 +372,12 @@ initialize 會回傳 server `instructions`（`src/instructions.ts`）：工具�
 
 買賣以當下時間記錄、不含手續費與證交稅；扣款／入帳帳戶的金額是「股數 × 單價」，**不做匯率換算**，所以美股要用美元帳戶（幣別不同時回應會提醒）。
 
-回饋方案設定、權益與通路群組（`reward:read`；寫入需 `reward:write`）：
+回饋方案設定、權益、通路群組與點數種類（`reward:read`；寫入需 `reward:write`）：
 
 | 工具 | 參數 | 用途 |
 |---|---|---|
-| `list_reward_plans` | `account_id?`、`query?` | 方案設定（回饋率、上限、期間、帳戶、所屬權益、日期條件、指定／排除），以名稱顯示 |
-| `create_reward_plan` | `name`、`rate`、`currency`、`period_type`、`account_ids` + 選填欄位（`benefit_id`、`day_condition`、`merchant_group_ids`…） | 新增方案 |
+| `list_reward_plans` | `account_id?`（含綁這張卡的支付回饋方案）、`query?` | 方案設定（回饋率、上限、期間、帳戶或「支付回饋: X 支付・限 A 卡」、所屬權益、日期條件、指定／排除、指定條件全部符合、點數種類），以名稱顯示 |
+| `create_reward_plan` | `name`、`rate`、`currency`、`period_type`、`account_ids`（卡的方案）或 `owner_type: wallet` + `owner_wallet_ids` + `bound_account_ids?`（支付回饋方案）+ 選填欄位（`benefit_id`、`day_condition`、`merchant_group_ids`、`designation_mode`、`point_type_id`…） | 新增方案 |
 | `update_reward_plan` | `plan_id` + 要改的欄位（`null` 清除） | 先 GET 再合併後 PUT，沒給的欄位不變；給了的清單整筆取代 |
 | `list_merchant_groups` | `query?` | 通路群組、成員、使用中的方案 |
 | `create_merchant_group` | `name`、`merchant_ids?` | 新增群組 |
@@ -387,7 +387,12 @@ initialize 會回傳 server `instructions`（`src/instructions.ts`）：工具�
 | `update_benefit_set` | `benefit_set_id`（UUID 或名稱）、`name?`、`resolution?`、`account_ids?`、`add_benefits?`、`rename_benefits?`、`remove_benefits?` | 先 GET 再合併；沒提到的權益保留原 id |
 | `record_benefit_switch` | `benefit_set_id`（UUID 或名稱）、`benefit`（UUID 或名稱）、`effective_on?` | 記切換（預設今天，可補記過去）；同日已有紀錄時列出那筆 |
 | `delete_benefit_switch` | `benefit_set_id`、`switch_id` | 只能刪本 token 記的切換 |
-| `get_reward_recommendations` | `merchant_id?` 或 `q?`、`country?`、`amount?` + `currency?`、`limit?` | 刷卡建議：排名、卡 × 行動支付、回饋、需切換權益、需手動計入、海外服務費提醒；唯讀 |
+| `list_point_types` | — | 點數種類「1 點 = 0.5 TWD」與使用中的方案；唯讀 |
+| `create_point_type` | `name`、`value`、`currency?`（預設 TWD） | 新增點數種類 |
+| `update_point_type` | `point_type_id`（UUID 或名稱）、`name?`、`value?`、`currency?` | 先讀再合併後 PUT，沒給的欄位不變；改價值會影響所有用它的方案的排名 |
+| `get_reward_recommendations` | `merchant_id?` 或 `q?`、`country?`、`amount?` + `currency?`、`limit?` | 刷卡建議：排名、卡 × 行動支付、回饋、需切換權益、需手動計入、支付回饋方案標 `[支付回饋]`、點數方案的折合（「40 點（≈ 20 TWD）」）、「已隱藏 N 個商家不收的支付」、海外服務費提醒；唯讀 |
+
+**支付回饋方案**（`owner_type: wallet`）是行動支付自己給的回饋（例如 X 支付的點數），刷卡建議會疊加在綁定那張卡的方案上；`bound_account_ids` 限定綁哪幾張卡才算，空的就是綁哪張都算，計算期間是帳單週期時必填。銀行給的「用 X 支付加碼」仍是卡的方案，用 `wallet_ids` 指定。`designation_mode: all` 讓「指定商家／群組」和「指定行動支付」都要符合才算。`point_type_id` 只能用在單位是點的方案。商家或通路群組的收款支付只能在 App／Web 設定。
 
 **金額是帳戶幣別的儲存值**：日幣帳戶記日圓（¥1000 → `amount: 1000`）；台幣卡在國外刷，`amount` 記台幣，另帶 `original_amount` + `original_currency`。方案進度一律以方案幣別計，未扣除退款。
 

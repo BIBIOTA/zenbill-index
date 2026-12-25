@@ -90,4 +90,7 @@ export const TOOL_ANNOTATIONS: Record<string, ToolAnnotations> = {
   record_benefit_switch: { ...SET, title: '記錄權益切換' },
   delete_benefit_switch: { ...DESTRUCTIVE, title: '刪除權益切換' },
   get_reward_recommendations: { ...READ, title: '刷卡建議' },
+  list_point_types: { ...READ, title: '列出點數種類' },
+  create_point_type: { ...CREATE, title: '新增點數種類' },
+  update_point_type: { ...SET, title: '修改點數種類' },
 }

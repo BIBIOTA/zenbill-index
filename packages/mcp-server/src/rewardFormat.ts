@@ -20,6 +20,7 @@ import type {
   RewardDayCondition,
   RewardPlan,
   RewardPlanBody,
+  RewardPointType,
 } from './client.js'
 
 /** id → display name, for turning UUID lists into something readable. */
@@ -29,6 +30,7 @@ export const BENEFIT_NOT_SET_NOTE = '尚未設定目前權益'
 export const BENEFIT_MONTH_END_NOTE = '切換會影響整個月'
 export const HOLIDAY_CALENDAR_MISSING_NOTE = '假日資料未匯入'
 export const RECOMMENDATION_OVERSEAS_NOTE = '海外交易可能另收國外交易服務費，未計入排名。'
+export const WALLET_REWARD_LABEL = '支付回饋'
 
 const RESOLUTION_LABELS: Record<BenefitResolution, string> = {
   transaction_date: '依消費當天',
@@ -58,6 +60,16 @@ function named(ids: string[], names: Names): string {
   return ids.map((id) => (names.has(id) ? `${names.get(id)} (${id})` : id)).join(', ')
 }
 
+/** 「1 點 = 0.5 TWD」; up to 6 decimals, since a point is often worth a fraction. */
+export function formatPointValue(pt: Pick<RewardPointType, 'value' | 'currency'>): string {
+  return `1 點 = ${Number(pt.value.toFixed(6))} ${pt.currency}`
+}
+
+/** One 點數種類, as list_point_types and its write tools show it. */
+export function formatPointType(pt: RewardPointType): string {
+  return `${pt.id}  ${pt.name}  ${formatPointValue(pt)}`
+}
+
 function benefitNameOf(benefitId: string, sets: BenefitSet[]): string | undefined {
   for (const set of sets) {
     const b = set.benefits.find((x) => x.id === benefitId)
@@ -69,7 +81,14 @@ function benefitNameOf(benefitId: string, sets: BenefitSet[]): string | undefine
 /** One reward plan, as list_reward_plans and the write tools show it. */
 export function formatRewardPlan(
   p: RewardPlan,
-  ctx: { accounts?: Names; merchants?: Names; groups?: Names; wallets?: Names; sets?: BenefitSet[] } = {},
+  ctx: {
+    accounts?: Names
+    merchants?: Names
+    groups?: Names
+    wallets?: Names
+    sets?: BenefitSet[]
+    pointTypes?: RewardPointType[]
+  } = {},
 ): string {
   const cap = p.cap_amount != null ? `, cap ${amount(p.cap_amount)} ${p.unit_label}` : ', no cap'
   const validity =
@@ -77,8 +96,20 @@ export function formatRewardPlan(
   const lines = [
     `${p.id}  ${p.name}  ${formatRate(p.rate)} ${p.currency}${cap}, per ${PERIOD_LABELS[p.period_type] ?? p.period_type}` +
       `${validity}, ${p.inclusion_mode === 'manual' ? '手動計入' : '自動計入'}`,
-    `  accounts: ${named(p.account_ids, ctx.accounts ?? new Map())}`,
   ]
+  if (p.owner_type === 'wallet') {
+    const bound = p.bound_account_ids ?? []
+    lines.push(
+      `  ${WALLET_REWARD_LABEL}: ${named(p.owner_wallet_ids ?? [], ctx.wallets ?? new Map())}・` +
+        (bound.length ? `限 ${named(bound, ctx.accounts ?? new Map())}` : '不限綁定卡'),
+    )
+  } else {
+    lines.push(`  accounts: ${named(p.account_ids, ctx.accounts ?? new Map())}`)
+  }
+  if (p.point_type_id) {
+    const pt = ctx.pointTypes?.find((x) => x.id === p.point_type_id)
+    lines.push(`  點數種類: ${pt ? `${pt.name}（${formatPointValue(pt)}）` : p.point_type_id}`)
+  }
   if (p.benefit_id) {
     lines.push(`  所屬權益: ${benefitNameOf(p.benefit_id, ctx.sets ?? []) ?? p.benefit_id}`)
   }
@@ -102,6 +133,10 @@ export function formatRewardPlan(
   ]
   for (const [label, ids, names] of lists) {
     if (ids.length) lines.push(`  ${label}: ${named(ids, names ?? new Map())}`)
+  }
+  const merchantSide = p.merchant_ids.length > 0 || (p.merchant_group_ids ?? []).length > 0
+  if (p.designation_mode === 'all' && merchantSide && p.wallet_ids.length > 0) {
+    lines.push('  指定條件: 全部符合（指定商家／群組 且 指定行動支付）')
   }
   if (p.holiday_calendar_missing) lines.push(`  note: ${HOLIDAY_CALENDAR_MISSING_NOTE}（暫以週末判斷）`)
   if (p.note) lines.push(`  備註: ${p.note}`)
@@ -133,6 +168,11 @@ export function planBodyOf(p: RewardPlan): RewardPlanBody {
     day_condition: p.day_condition ?? 'any',
     merchant_group_ids: [...(p.merchant_group_ids ?? [])],
     excluded_merchant_group_ids: [...(p.excluded_merchant_group_ids ?? [])],
+    owner_type: p.owner_type ?? 'account',
+    owner_wallet_ids: [...(p.owner_wallet_ids ?? [])],
+    bound_account_ids: [...(p.bound_account_ids ?? [])],
+    designation_mode: p.designation_mode ?? 'any',
+    point_type_id: p.point_type_id ?? null,
   }
 }
 
@@ -256,6 +296,26 @@ function planReward(p: RecommendationPlan): string {
   return `${amount(p.reward)} ${p.unit_label === '點' ? '點' : p.currency}`
 }
 
+/**
+ * 「≈ 20 TWD」: the reward in the query currency. Always for a 點 plan; for
+ * cash only when the plan counts in another currency. Null without
+ * reward_value (no amount, or an older API).
+ */
+function planValue(p: RecommendationPlan, currency: string | null): string | null {
+  if (p.reward == null || p.reward_value == null || !currency) return null
+  if (p.unit_label !== '點' && p.currency.toUpperCase() === currency.toUpperCase()) return null
+  return `≈ ${amount(p.reward_value)} ${currency}`
+}
+
+/** 「- [支付回饋] X 支付 2%：40 點（≈ 20 TWD；部分封頂）」 */
+function planLine(p: RecommendationPlan, currency: string | null): string {
+  const label = p.source === 'wallet' ? `[${WALLET_REWARD_LABEL}] ` : ''
+  const value = planValue(p, currency)
+  const notes = planNotes(p).join('、')
+  const extra = [value, notes].filter(Boolean).join('；')
+  return `   - ${label}${p.name}：${planReward(p)}${extra ? `（${extra}）` : ''}`
+}
+
 function planNotes(p: RecommendationPlan): string[] {
   const notes: string[] = []
   if (p.status === 'capped') notes.push('已封頂')
@@ -284,15 +344,21 @@ function comboTitle(c: RecommendationCombo): string {
 function comboReward(c: RecommendationCombo, currency: string | null): string {
   const rate = formatRate(c.reward_rate)
   if (c.reward_amount == null || !currency) return rate
-  const approx = c.plans.some((p) => p.currency.toUpperCase() !== currency.toUpperCase()) ? '≈' : ''
+  const q = currency.toUpperCase()
+  const approx = c.plans.some(
+    (p) => p.currency.toUpperCase() !== q || (p.point_type != null && p.point_type.currency.toUpperCase() !== q),
+  )
+    ? '≈'
+    : ''
   return `${approx}${amount(c.reward_amount)} ${currency}・${rate}`
 }
 
 /**
  * 刷卡建議 as a ranked list a chat can show as is: rank, card × 行動支付,
  * reward, whether the 權益 must be switched, which plans need a manual mark,
- * and the foreign-fee reminder abroad. Combos earning nothing are folded
- * into one line.
+ * 支付回饋 plans and the ≈ value of points, how many combos the merchant's
+ * 收款支付 hid, and the foreign-fee reminder abroad. Combos earning nothing
+ * are folded into one line.
  */
 export function formatRecommendation(r: Recommendation, opts: { place?: string; limit?: number } = {}): string {
   const where = `${r.country}${r.overseas ? ' 海外' : ' 國內'}`
@@ -315,10 +381,7 @@ export function formatRecommendation(r: Recommendation, opts: { place?: string; 
       )
     }
     if (c.equivalent_wallets.length) lines.push(`   等同：${c.equivalent_wallets.map((w) => w.name).join('、')}`)
-    for (const p of c.plans) {
-      const notes = planNotes(p)
-      lines.push(`   - ${p.name}：${planReward(p)}${notes.length ? `（${notes.join('、')}）` : ''}`)
-    }
+    for (const p of c.plans) lines.push(planLine(p, r.currency))
     const manual = c.plans.filter((p) => p.needs_manual_mark).map((p) => p.name)
     if (manual.length) lines.push(`   ⚠ 需手動計入：${manual.join('、')}（記帳時把交易標記計入）`)
     if (c.benefit_alternatives.length > 1) {
@@ -332,6 +395,7 @@ export function formatRecommendation(r: Recommendation, opts: { place?: string; 
   })
   if (earning.length > max) lines.push(`… 另有 ${earning.length - max} 個有回饋的組合`)
   if (zero.length) lines.push(`回饋為 0：${zero.map(comboTitle).join('、')}`)
+  if ((r.hidden_wallet_count ?? 0) > 0) lines.push(`已隱藏 ${r.hidden_wallet_count} 個商家不收的支付`)
   if (r.overseas) lines.push(`⚠ ${RECOMMENDATION_OVERSEAS_NOTE}`)
   lines.push('只是建議，不會寫入任何交易。')
   return lines.join('\n')

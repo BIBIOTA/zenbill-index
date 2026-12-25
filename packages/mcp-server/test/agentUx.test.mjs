@@ -40,7 +40,7 @@ test('initialize carries server instructions covering scopes and the confirmatio
   }
 })
 
-test('every tool carries annotations, and exactly the 19 read tools are read-only', async () => {
+test('every tool carries annotations, and exactly the 20 read tools are read-only', async () => {
   const client = await connect()
   try {
     const { tools } = await client.listTools()
@@ -51,7 +51,7 @@ test('every tool carries annotations, and exactly the 19 read tools are read-onl
       assert.ok(t.annotations.title, `${t.name} has a title`)
     }
     const readOnly = tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name)
-    assert.equal(readOnly.length, 19)
+    assert.equal(readOnly.length, 20)
     for (const name of readOnly) assert.match(name, /^(list_|get_|find_similar_transactions$|search_stocks$)/)
 
     const destructive = tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort()
