@@ -139,7 +139,7 @@ describe('designation mode', () => {
 
 describe('formatHiddenWalletNote', () => {
   it('only when something was hidden', () => {
-    expect(formatHiddenWalletNote({ hidden_wallet_count: 2 })).toBe('已隱藏 2 個商家不收的支付')
+    expect(formatHiddenWalletNote({ hidden_wallet_count: 2 })).toBe('已隱藏 2 個這家不能用的支付')
     expect(formatHiddenWalletNote({ hidden_wallet_count: 0 })).toBeNull()
     expect(formatHiddenWalletNote({})).toBeNull()
   })

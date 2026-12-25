@@ -144,10 +144,10 @@ export function planDesignationText(plan: DesignationFields): string | null {
 
 // === 收款支付 ===
 
-/** 刷卡建議底部的提示「已隱藏 N 個商家不收的支付」；沒有隱藏任何組合時 null。 */
+/** 刷卡建議底部的提示「已隱藏 N 個這家不能用的支付」（商家不收這個支付，或收但綁的卡不收）；沒有隱藏任何組合時 null。 */
 export function formatHiddenWalletNote(rec: Pick<RewardRecommendation, 'hidden_wallet_count'>): string | null {
   const n = rec.hidden_wallet_count ?? 0
-  return n > 0 ? `已隱藏 ${n} 個商家不收的支付` : null
+  return n > 0 ? `已隱藏 ${n} 個這家不能用的支付` : null
 }
 
 /** 一個商家實際適用的收款支付，與後端 domain `AcceptedWallets` 相同規則。 */
