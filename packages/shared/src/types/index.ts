@@ -12,6 +12,9 @@ export type AccountType = 'BANK' | 'CREDIT' | 'CASH' | 'CRYPTO' | 'STOCK'
 
 export type StockMarket = 'TW' | 'US'
 
+/** 卡別（卡片組織）；帳戶的 `card_network` 為 null 表示不知道（見 `CARD_NETWORKS`、`cardNetworkLabel`）。 */
+export type CardNetwork = 'visa' | 'mastercard' | 'jcb' | 'amex' | 'unionpay'
+
 export interface Account {
   id: string
   user_id: string
@@ -27,6 +30,8 @@ export interface Account {
   auto_pay_enabled: boolean
   /** 預設行動支付：新增交易時由前端表單帶入；後端不會自動帶入。null = 無 */
   default_wallet_id: string | null
+  /** 卡別；null = 不知道（商家「不收的卡」的卡別維度不擋這個帳戶）。舊回應沒有時視為 null */
+  card_network?: CardNetwork | null
   // Stock fields (only meaningful for STOCK accounts)
   stock_symbol: string
   stock_market: StockMarket | ''
@@ -71,6 +76,8 @@ export interface CreateAccountInput {
   auto_pay_enabled?: boolean
   /** 預設行動支付；null 清空 */
   default_wallet_id?: string | null
+  /** 卡別；null 清除，不送則不動 */
+  card_network?: CardNetwork | null
   // Stock fields (used when type === 'STOCK')
   stock_symbol?: string
   stock_market?: StockMarket
@@ -274,6 +281,8 @@ export interface Merchant {
   group_ids: string[]
   /** 收款支付：null = 未設定（沿用群組，見 `resolveAcceptedWallets`）；[] = 只收實體卡 */
   accepted_wallet_ids?: string[] | null
+  /** 不收的卡：null = 未設定（沿用群組，見 `resolveCardExclusions`）；空物件 = 設了但全部都收 */
+  card_exclusions?: CardExclusions | null
   created_at: string
   updated_at: string
 }
@@ -297,15 +306,48 @@ export interface CreateMerchantInput {
   group_ids?: string[]
   /** 收款支付；null 清除設定、[] 只收實體卡，不送則不動。agent 帶這欄 → 403 */
   accepted_wallet_ids?: string[] | null
+  /**
+   * 不收的卡；null 清除設定（沿用群組）、空物件 = 全部都收，不送則不動（POST 不送 = 未設定）。
+   * 支付不是自己的、銀行不存在、卡別不在列舉內 → 400；agent 帶這欄（不論值）→ 403
+   */
+  card_exclusions?: CardExclusions | null
+}
+
+// === 不收的卡（商家、通路群組）===
+
+/** 這個支付不收的卡；`bank_ids`、`card_networks` 至少一個非空。同一個 `wallet_id` 只能出現一次。 */
+export interface WalletCardExclusions {
+  wallet_id: string
+  bank_ids: string[]
+  card_networks: CardNetwork[]
+}
+
+/**
+ * 商家或通路群組「不收的卡」。商家層（`bank_ids`、`card_networks`）擋實體卡與感應支付；
+ * `wallets` 是「這個支付不收的卡」，只擋綁在那個支付上的組合。三個都空 = 設了但全部都收。
+ */
+export interface CardExclusions {
+  bank_ids: string[]
+  card_networks: CardNetwork[]
+  wallets: WalletCardExclusions[]
 }
 
 // === Wallet（行動支付）===
+
+/**
+ * 行動支付種類：`contactless` 感應支付（Apple Pay 這類，等同刷實體卡，受商家「不收的卡」影響）；
+ * `scan` 掃碼支付（LINE Pay 這類，只受「這個支付不收的卡」影響）。舊回應沒有時視為 `scan`（見 `walletKind`）。
+ */
+export type WalletKind = 'scan' | 'contactless'
+
 /** 使用者自己管理的行動支付清單（`GET /wallets`，依 `sort_order`、`name` 排序）。 */
 export interface Wallet {
   id: string
   /** 同一使用者不可重複，最長 50 字 */
   name: string
   sort_order: number
+  /** 感應或掃碼；舊回應沒有時視為 `scan` */
+  kind?: WalletKind
   /** 用到這個行動支付的交易筆數（刪除確認用） */
   transaction_count: number
   /** 指定或排除這個行動支付的方案條數（刪除確認用） */
@@ -323,6 +365,8 @@ export interface WalletSummary {
 /** `POST /wallets` 與 `PUT /wallets/:id` 的 body；名稱重複時回 409。 */
 export interface WalletInput {
   name: string
+  /** POST 不送時後端預設 `scan`；PUT 不送則不動 */
+  kind?: WalletKind
 }
 
 // === MerchantRule ===

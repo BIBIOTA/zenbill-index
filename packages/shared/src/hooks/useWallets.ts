@@ -15,14 +15,17 @@ export const walletInvalidators = {
     qc.invalidateQueries({ queryKey: walletKeys.all })
   },
   /**
-   * 改名、刪除：交易內嵌的 `wallet.name`、帳戶的 `default_wallet_id`（刪除時 SET NULL）、
-   * 方案的指定／排除行動支付（刪除時 CASCADE）都會變，計入結果也跟著變。
-   * 進度與總回饋率都在 `['accounts', ...]` 底下，由 accounts 的前綴比對一併刷新。
+   * 改名、改種類（感應／掃碼，決定商家「不收的卡」擋不擋它）、刪除：交易內嵌的 `wallet.name`、
+   * 帳戶的 `default_wallet_id`（刪除時 SET NULL）、方案的指定／排除行動支付，以及商家與群組的
+   * 收款支付、單一支付限制（刪除時 CASCADE）都會變，計入結果與刷卡建議也跟著變。
+   * 進度、總回饋率、刷卡建議都在 `['accounts', ...]` 底下，由 accounts 的前綴比對一併刷新；
+   * 群組由 `rewardInvalidators.plans` 刷新。
    */
   changed: (qc: QueryClient) => {
     qc.invalidateQueries({ queryKey: walletKeys.all })
     qc.invalidateQueries({ queryKey: ['transactions'] })
     qc.invalidateQueries({ queryKey: ['accounts'] })
+    qc.invalidateQueries({ queryKey: ['merchants'] })
     rewardInvalidators.plans(qc)
   },
 }
@@ -51,7 +54,7 @@ export interface UpdateWalletVariables extends WalletInput {
   id: string
 }
 
-/** 改名；名稱重複時回 409（`ApiError`）。 */
+/** 改名、改種類；名稱重複時回 409（`ApiError`）。 */
 export function useUpdateWallet() {
   const api = getApiClient()
   const qc = useQueryClient()

@@ -40,7 +40,7 @@ export interface UpdateMerchantGroupVariables {
   input: MerchantGroupInput
 }
 
-/** 改名、整筆取代成員、改收款支付；用到它的方案（含已算過的進度、刷卡建議）立即跟著變。 */
+/** 改名、整筆取代成員、改收款支付或不收的卡；用到它的方案（含已算過的進度、刷卡建議）立即跟著變。 */
 export function useUpdateMerchantGroup() {
   const api = getApiClient()
   const qc = useQueryClient()

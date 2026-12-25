@@ -5,7 +5,7 @@
  * 定稿後只需對齊這一個檔案。JSON 欄位一律 snake_case，日期為 `YYYY-MM-DD`，
  * 金額為儲存值（與交易相同，未除以幣別倍數）。詞彙見 `CONTEXT.md`「回饋方案」。
  */
-import type { Transaction } from './index.ts'
+import type { CardExclusions, Transaction } from './index.ts'
 
 /** 計算期間：上限重新起算的區間。 */
 export type RewardPeriodType =
@@ -340,6 +340,11 @@ export interface RewardRecommendation {
   combos: RecommendationCombo[]
   /** 因商家收款支付而沒列出的組合數；舊回應沒有時視為 0（見 `formatHiddenWalletNote`） */
   hidden_wallet_count?: number
+  /**
+   * 整張卡（實體卡＋各支付）都刷不了、而且至少一個組合是被商家「不收的卡」擋掉的卡數；
+   * 這些卡的組合不再算進 `hidden_wallet_count`。舊回應沒有時視為 0（見 `formatHiddenCardNote`）
+   */
+  hidden_card_count?: number
 }
 
 export interface RewardRecommendationParams {
@@ -432,6 +437,8 @@ export interface MerchantGroup {
   plan_ids: string[]
   /** 收款支付：null = 未設定；[] = 只收實體卡（見 `resolveAcceptedWallets`） */
   accepted_wallet_ids?: string[] | null
+  /** 不收的卡：null = 未設定；空物件 = 全部都收（見 `resolveCardExclusions`） */
+  card_exclusions?: CardExclusions | null
   created_at: string
   updated_at: string
 }
@@ -443,6 +450,8 @@ export interface MerchantGroupInput {
   merchant_ids: string[]
   /** 收款支付；null 清除設定、[] 只收實體卡，不送則不動。agent 帶這欄 → 403 */
   accepted_wallet_ids?: string[] | null
+  /** 不收的卡；null 清除設定、空物件 = 全部都收，不送則不動。驗證失敗 → 400；agent 帶這欄 → 403 */
+  card_exclusions?: CardExclusions | null
 }
 
 // === 指定權益、當月權益、商家預設權益 ===

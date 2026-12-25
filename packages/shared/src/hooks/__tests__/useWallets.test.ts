@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
 import { walletInvalidators, walletKeys } from '../useWallets'
-import { rewardPlanKeys, rewardProgressKeys } from '../useRewardPlans'
+import { merchantGroupKeys, rewardPlanKeys, rewardProgressKeys } from '../useRewardPlans'
 import * as shared from '../../index'
 
 describe('walletInvalidators', () => {
@@ -27,7 +27,7 @@ describe('walletInvalidators', () => {
     for (const k of untouched) expect(qc.getQueryState(k)?.isInvalidated).toBe(false)
   })
 
-  it('rename/delete refreshes wallets, transactions, accounts, plans, progress and summary', async () => {
+  it('rename/kind change/delete refreshes wallets, transactions, accounts, merchants, groups, plans, progress and recommendations', async () => {
     const own = [
       walletKeys.all,
       ['transactions', { page: 1 }],
@@ -40,8 +40,11 @@ describe('walletInvalidators', () => {
       rewardProgressKeys.plan('p1', 0),
       rewardProgressKeys.account('a1', -1),
       rewardProgressKeys.summary('a1', { period: 'current' }),
+      rewardProgressKeys.recommendation({ merchantId: 'm1' }),
+      ['merchants'],
+      merchantGroupKeys.list,
     ]
-    const untouched = [['merchants'], ['invoices']]
+    const untouched = [['invoices']]
     seed([...own, ...untouched])
     walletInvalidators.changed(qc)
     await settle()

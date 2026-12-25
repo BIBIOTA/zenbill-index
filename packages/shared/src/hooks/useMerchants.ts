@@ -6,21 +6,30 @@ import { rewardInvalidators } from './useRewardPlans.ts'
 /** 商家寫入後要刷新的 query；hook 與測試共用同一份。 */
 export const merchantInvalidators = {
   /**
-   * 新增：有帶群組時，那些群組的方案立刻涵蓋它 → 重算；有帶收款支付時，刷卡建議要隱藏不收的組合 → 重算。
+   * 新增：有帶群組時，那些群組的方案立刻涵蓋它 → 重算；有帶收款支付或不收的卡時，
+   * 刷卡建議要隱藏刷不了的組合 → 重算。
    */
-  created: (qc: QueryClient, input: Pick<CreateMerchantInput, 'group_ids' | 'accepted_wallet_ids'>) => {
+  created: (
+    qc: QueryClient,
+    input: Pick<CreateMerchantInput, 'group_ids' | 'accepted_wallet_ids' | 'card_exclusions'>,
+  ) => {
     if (input.group_ids?.length) {
       rewardInvalidators.merchantGroups(qc)
       return
     }
     qc.invalidateQueries({ queryKey: ['merchants'] })
-    if (input.accepted_wallet_ids !== undefined) rewardInvalidators.progress(qc)
+    if (input.accepted_wallet_ids !== undefined || input.card_exclusions !== undefined) {
+      rewardInvalidators.progress(qc)
+    }
   },
   /**
-   * 修改：default_country 影響消費國家推導、`accepted_wallet_ids` 影響刷卡建議列出哪些組合 → 進度；
-   * 有帶 `group_ids`（整筆取代群組）時群組成員與方案涵蓋範圍也變。
+   * 修改：default_country 影響消費國家推導、`accepted_wallet_ids`／`card_exclusions` 影響刷卡建議
+   * 列出哪些組合 → 進度；有帶 `group_ids`（整筆取代群組）時群組成員與方案涵蓋範圍也變。
    */
-  updated: (qc: QueryClient, input: Partial<Pick<CreateMerchantInput, 'group_ids' | 'accepted_wallet_ids'>>) => {
+  updated: (
+    qc: QueryClient,
+    input: Partial<Pick<CreateMerchantInput, 'group_ids' | 'accepted_wallet_ids' | 'card_exclusions'>>,
+  ) => {
     if (input.group_ids !== undefined) {
       rewardInvalidators.merchantGroups(qc)
       return
