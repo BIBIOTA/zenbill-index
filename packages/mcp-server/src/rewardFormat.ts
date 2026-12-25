@@ -22,6 +22,7 @@ import type {
   RewardPlanBody,
   RewardPointType,
 } from './client.js'
+import { formatCardExclusions, type CardExclusionNames } from './cardExclusionFormat.js'
 
 /** id → display name, for turning UUID lists into something readable. */
 export type Names = Map<string, string>
@@ -190,11 +191,21 @@ export function mergePlanUpdate(current: RewardPlan, patch: Partial<RewardPlanBo
 }
 
 /** One 通路群組 with its members by name. */
-export function formatMerchantGroup(g: MerchantGroup, merchants: Names = new Map(), plans: Names = new Map()): string {
+export function formatMerchantGroup(
+  g: MerchantGroup,
+  merchants: Names = new Map(),
+  plans: Names = new Map(),
+  cardNames: CardExclusionNames = {},
+): string {
   const members = g.merchant_ids.map((id) => merchants.get(id) ?? id)
   const lines = [`${g.id}  ${g.name}  (${g.merchant_ids.length} merchant${g.merchant_ids.length === 1 ? '' : 's'})`]
   if (members.length) lines.push(`  members: ${members.join('、')}`)
   if (g.plan_ids.length) lines.push(`  used by plans: ${g.plan_ids.map((id) => plans.get(id) ?? id).join('、')}`)
+  // Absent on servers that predate 不收的卡: say nothing rather than 未設定.
+  if (g.card_exclusions !== undefined) {
+    const cards = g.card_exclusions === null ? '未設定（全部都收）' : formatCardExclusions(g.card_exclusions, cardNames)
+    lines.push(`  不收的卡：${cards}`)
+  }
   return lines.join('\n')
 }
 
@@ -360,8 +371,8 @@ function comboReward(c: RecommendationCombo, currency: string | null): string {
 /**
  * 刷卡建議 as a ranked list a chat can show as is: rank, card × 行動支付,
  * reward, whether the 權益 must be switched, which plans need a manual mark,
- * 支付回饋 plans and the ≈ value of points, how many combos the merchant's
- * 收款支付 hid, and the foreign-fee reminder abroad. Combos earning nothing
+ * 支付回饋 plans and the ≈ value of points, how many cards the merchant's
+ * 不收的卡 and how many combos its 收款支付／不收的卡 hid, and the foreign-fee reminder abroad. Combos earning nothing
  * are folded into one line.
  */
 export function formatRecommendation(r: Recommendation, opts: { place?: string; limit?: number } = {}): string {
@@ -399,7 +410,8 @@ export function formatRecommendation(r: Recommendation, opts: { place?: string; 
   })
   if (earning.length > max) lines.push(`… 另有 ${earning.length - max} 個有回饋的組合`)
   if (zero.length) lines.push(`回饋為 0：${zero.map(comboTitle).join('、')}`)
-  if ((r.hidden_wallet_count ?? 0) > 0) lines.push(`已隱藏 ${r.hidden_wallet_count} 個商家不收的支付`)
+  if ((r.hidden_card_count ?? 0) > 0) lines.push(`已隱藏 ${r.hidden_card_count} 張商家不收的卡`)
+  if ((r.hidden_wallet_count ?? 0) > 0) lines.push(`已隱藏 ${r.hidden_wallet_count} 個這家不能用的支付`)
   if (r.overseas) lines.push(`⚠ ${RECOMMENDATION_OVERSEAS_NOTE}`)
   lines.push('只是建議，不會寫入任何交易。')
   return lines.join('\n')

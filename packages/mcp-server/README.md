@@ -36,7 +36,7 @@
 | 修改／刪除 **agent 自己建的**支出 | 刪除或複製回饋方案、權益組、通路群組；刪除點數種類 |
 | 查回饋方案進度；對自己建的支出標記計入 | |
 | （`reward:write`）建立／修改**任何**回饋方案（含支付回饋方案）、權益組、通路群組、點數種類 | 刪除人或其他 agent 記的切換紀錄 |
-| （`reward:write`）記切換紀錄（可補記過去）、刪自己記的 | 修改商家（含 `group_ids`；`PUT /merchants` 不開放）；設定商家或通路群組的收款支付（`accepted_wallet_ids` 回 403） |
+| （`reward:write`）記切換紀錄（可補記過去）、刪自己記的 | 修改商家（含 `group_ids`；`PUT /merchants` 不開放）；設定商家或通路群組的收款支付（`accepted_wallet_ids` 回 403）、不收的卡（`card_exclusions` 回 403）；帳戶卡別、行動支付種類 |
 
 ### 信用卡對帳與帳單（ADR 0007，高權限 scope）
 
@@ -332,9 +332,9 @@ initialize 會回傳 server `instructions`（`src/instructions.ts`）：工具�
 
 | 工具 | 參數 | 用途 |
 |---|---|---|
-| `list_accounts` | `include_archived?` | 帳戶 id、類型、幣別、餘額、結帳日；股票帳戶另附持股、代號、均價 |
-| `list_merchants` | `query?`、`limit?` | 搜尋商家，附預設分類／帳戶／國家／行動支付／預設權益（有 `reward:read` 時顯示權益名稱） |
-| `list_wallets` | — | 列出行動支付（id、名稱），供 `wallet_id` 使用；agent 不能新增或刪除 |
+| `list_accounts` | `include_archived?` | 帳戶 id、類型、幣別、餘額、結帳日、銀行、卡別（信用卡沒填顯示「不知道」）；股票帳戶另附持股、代號、均價 |
+| `list_merchants` | `query?`、`limit?` | 搜尋商家，附預設分類／帳戶／國家／行動支付／預設權益（有 `reward:read` 時顯示權益名稱），以及「不收的卡」（商家自己的設定，或「沿用群組：…」；群組要 `reward:read` 才讀得到）；沒標的商家是都沒設定、所有卡都收 |
+| `list_wallets` | — | 列出行動支付（id、名稱、感應支付／掃碼支付），供 `wallet_id` 使用；agent 不能新增或刪除 |
 | `create_merchant` | `name`、`default_category_id?`、`default_account_id?`、`default_country?` | 新建商家（同名回 400）；不能設預設權益（到 App 設） |
 | `list_categories` | `include_income?` | 支出分類樹 |
 | `find_similar_transactions` | `account_id`、`date`、`amount` | 查重複：同帳戶、同日、`amount` 或 `original_amount` 相同；有指定權益的交易附「權益：X（手動指定）」 |
@@ -379,7 +379,7 @@ initialize 會回傳 server `instructions`（`src/instructions.ts`）：工具�
 | `list_reward_plans` | `account_id?`（含綁這張卡的支付回饋方案）、`query?` | 方案設定（回饋率、上限、期間、帳戶或「支付回饋: X 支付・限 A 卡」、所屬權益、日期條件、指定／排除、指定條件全部符合、點數種類），以名稱顯示 |
 | `create_reward_plan` | `name`、`rate`、`currency`、`period_type`、`account_ids`（卡的方案）或 `owner_type: wallet` + `owner_wallet_ids` + `bound_account_ids?`（支付回饋方案）+ 選填欄位（`benefit_id`、`day_condition`、`merchant_group_ids`、`designation_mode`、`point_type_id`…） | 新增方案 |
 | `update_reward_plan` | `plan_id` + 要改的欄位（`null` 清除） | 先 GET 再合併後 PUT，沒給的欄位不變；給了的清單整筆取代 |
-| `list_merchant_groups` | `query?` | 通路群組、成員、使用中的方案 |
+| `list_merchant_groups` | `query?` | 通路群組、成員、使用中的方案、不收的卡（「未設定（全部都收）」「全部都收」或「不收 …」） |
 | `create_merchant_group` | `name`、`merchant_ids?` | 新增群組 |
 | `update_merchant_group` | `group_id`、`name?`、`add_merchant_ids?`／`remove_merchant_ids?` 或 `merchant_ids?` | 先 GET 再合併：改名、加入／移除商家 |
 | `list_benefit_sets` | `include_switches?`、`switches_limit?` | 權益組、權益 id、判定方式、目前權益；可附切換紀錄（含記錄者） |
@@ -390,9 +390,9 @@ initialize 會回傳 server `instructions`（`src/instructions.ts`）：工具�
 | `list_point_types` | — | 點數種類「1 點 = 0.5 TWD」與使用中的方案；唯讀 |
 | `create_point_type` | `name`、`value`、`currency?`（預設 TWD） | 新增點數種類 |
 | `update_point_type` | `point_type_id`（UUID 或名稱）、`name?`、`value?`、`currency?` | 先讀再合併後 PUT，沒給的欄位不變；改價值會影響所有用它的方案的排名 |
-| `get_reward_recommendations` | `merchant_id?` 或 `q?`、`country?`、`amount?` + `currency?`、`limit?` | 刷卡建議：排名、卡 × 行動支付、回饋、需切換權益、需手動計入、支付回饋方案標 `[支付回饋]`、點數方案的折合（「40 點（≈ 20 TWD）」）、「已隱藏 N 個商家不收的支付」、海外服務費提醒；唯讀 |
+| `get_reward_recommendations` | `merchant_id?` 或 `q?`、`country?`、`amount?` + `currency?`、`limit?` | 刷卡建議：排名、卡 × 行動支付、回饋、需切換權益、需手動計入、支付回饋方案標 `[支付回饋]`、點數方案的折合（「40 點（≈ 20 TWD）」）、「已隱藏 N 張商家不收的卡」「已隱藏 N 個這家不能用的支付」、海外服務費提醒；唯讀 |
 
-**支付回饋方案**（`owner_type: wallet`）是行動支付自己給的回饋（例如 X 支付的點數），刷卡建議會疊加在綁定那張卡的方案上；`bound_account_ids` 限定綁哪幾張卡才算，空的就是綁哪張都算，計算期間是帳單週期時必填。銀行給的「用 X 支付加碼」仍是卡的方案，用 `wallet_ids` 指定。`designation_mode: all` 讓「指定商家／群組」和「指定行動支付」都要符合才算。`point_type_id` 只能用在單位是點的方案。商家或通路群組的收款支付只能在 App／Web 設定。
+**支付回饋方案**（`owner_type: wallet`）是行動支付自己給的回饋（例如 X 支付的點數），刷卡建議會疊加在綁定那張卡的方案上；`bound_account_ids` 限定綁哪幾張卡才算，空的就是綁哪張都算，計算期間是帳單週期時必填。銀行給的「用 X 支付加碼」仍是卡的方案，用 `wallet_ids` 指定。`designation_mode: all` 讓「指定商家／群組」和「指定行動支付」都要符合才算。`point_type_id` 只能用在單位是點的方案。商家或通路群組的收款支付、不收的卡，以及帳戶卡別、行動支付種類（感應／掃碼）只能在 App／Web 設定。
 
 **金額是帳戶幣別的儲存值**：日幣帳戶記日圓（¥1000 → `amount: 1000`）；台幣卡在國外刷，`amount` 記台幣，另帶 `original_amount` + `original_currency`。方案進度一律以方案幣別計，未扣除退款。
 

@@ -87,6 +87,13 @@ import {
 import { benefitNames, formatMerchant, formatTransaction, needsBenefitNames } from './transactionFormat.js'
 import { formatSharedExpenseLine } from './sharedExpenseFormat.js'
 import { formatStockAccountHolding, formatStockSearch, formatStockTrade } from './stockFormat.js'
+import {
+  accountCardNetwork,
+  bankNamesFromAccounts,
+  CARD_SETTINGS_APP_ONLY,
+  merchantCardExclusionsNote,
+  walletKindLabel,
+} from './cardExclusionFormat.js'
 import { SERVER_INSTRUCTIONS } from './instructions.js'
 import { TOOL_ANNOTATIONS } from './toolAnnotations.js'
 
@@ -389,7 +396,8 @@ const OWNER_TYPES = ['account', 'wallet'] as const
 
 const ACCEPTED_WALLETS_APP_ONLY =
   '收款支付（商家／群組收哪些行動支付）只能在 ZenBill App／Web 設定，這裡不會送。The 收款支付 (which wallets a ' +
-  'merchant takes) is set in the app only; this tool never sends it.'
+  'merchant takes) is set in the app only; this tool never sends it. ' +
+  CARD_SETTINGS_APP_ONLY
 const DESIGNATION_MODES = ['any', 'all'] as const
 
 /** Looks names up best-effort, so outputs show names instead of bare UUIDs. */
@@ -409,6 +417,7 @@ async function rewardNames(client: ZenBillClient) {
     merchants: toNames(merchants),
     groups: toNames(groups),
     wallets: toNames(wallets),
+    banks: bankNamesFromAccounts(accounts),
     plans: toNames(plans),
     sets: sets ?? [],
     pointTypes: pointTypes ?? [],
@@ -628,9 +637,11 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
 
   server.tool(
     'list_accounts',
-    '列出帳戶（id、類型、幣別、目前餘額）。List the user\'s accounts with id, type, currency and current balance — ' +
-      'use it to find the account_id for create_expense (a card may have separate TWD and JPY accounts). ' +
-      'STOCK accounts also show shares held and average cost; they are only for buy_stock / sell_stock. Read-only.',
+    '列出帳戶（id、類型、幣別、目前餘額、銀行、卡別）。List the user\'s accounts with id, type, currency, current ' +
+      'balance, bank and 卡別 (Visa, JCB …; 「不知道」 when a card has none) — use it to find the account_id for ' +
+      'create_expense (a card may have separate TWD and JPY accounts), and to tell which cards a merchant\'s 不收的卡 ' +
+      '(list_merchants) rules out. STOCK accounts also show shares held and average cost; they are only for ' +
+      'buy_stock / sell_stock. Read-only; ' + CARD_SETTINGS_APP_ONLY,
     {
       include_archived: z.boolean().optional().describe('Also list archived accounts (default false)'),
     },
@@ -643,9 +654,11 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
             const closing = a.closing_day ? `, closes day ${a.closing_day}` : ''
             const archived = a.archived_at ? ' [archived]' : ''
             const holding = formatStockAccountHolding(a)
+            const bankName = a.bank?.short_name || a.bank?.name
+            const card = [bankName ? `bank ${bankName}` : '', accountCardNetwork(a)].filter(Boolean).join(', ')
             return (
               `${a.id}  ${a.name}  ${a.type} ${a.currency}  balance ${a.balance}${closing}` +
-              `${holding ? `, ${holding}` : ''}${archived}`
+              `${card ? `, ${card}` : ''}${holding ? `, ${holding}` : ''}${archived}`
             )
           })
           .join('\n')
@@ -655,20 +668,23 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
   server.tool(
     'list_merchants',
     '列出／搜尋商家。List or search the user\'s merchants (case-insensitive name match), with their default ' +
-      'category, account, country, 行動支付 (wallet) and 預設權益 (default benefit, shown by name with reward:read). ' +
-      'The 預設權益 is applied by the app only — create_expense never fills it in. Reuse an existing merchant before creating one.',
+      'category, account, country, 行動支付 (wallet) and 預設權益 (default benefit, shown by name with reward:read), ' +
+      'plus its 不收的卡 (cards the shop does not take, by bank and 卡別; a merchant without its own setting uses its ' +
+      '通路群組\' — those need reward:read to be read). The 預設權益 is applied by the app only — create_expense never ' +
+      'fills it in. Reuse an existing merchant before creating one. ' + CARD_SETTINGS_APP_ONLY,
     {
       query: z.string().optional().describe('Substring of the merchant name to match'),
       limit: z.number().int().positive().max(500).optional().describe('Max rows (default 50)'),
     },
     async ({ query, limit }) =>
       reply(async () => {
-        const [merchants, categories, accounts, wallets, sets] = await Promise.all([
+        const [merchants, categories, accounts, wallets, sets, groups] = await Promise.all([
           client.listMerchants(),
           optional(() => client.listCategories()),
           optional(() => client.listAccounts()),
           optional(() => client.listWallets()),
           optional(() => client.listBenefitSets()),
+          optional(() => client.listMerchantGroups()),
         ])
         const needle = query?.trim().toLowerCase()
         const matched = needle ? merchants.filter((m) => m.name.toLowerCase().includes(needle)) : merchants
@@ -688,9 +704,18 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
           benefits: benefitNames(sets),
         }
 
+        const cardNames = { banks: bankNamesFromAccounts(accounts), wallets: names.wallets }
         const max = limit ?? 50
-        const lines = matched.slice(0, max).map((m) => formatMerchant(m, names))
+        const lines = matched.slice(0, max).map((m) => {
+          const note = merchantCardExclusionsNote(m, groups, cardNames)
+          return `${formatMerchant(m, names)}${note ? `  ${note}` : ''}`
+        })
         if (matched.length > max) lines.push(`… ${matched.length - max} more; narrow with query.`)
+        lines.push(
+          groups
+            ? '沒標「不收的卡」的商家：商家和它的通路群組都沒設定，所有卡都收。'
+            : '沒標「不收的卡」的商家：商家自己沒設定；通路群組的設定要 reward:read 才讀得到，可能另有限制。',
+        )
         return lines.join('\n')
       }),
   )
@@ -699,21 +724,23 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
     'list_wallets',
     '列出行動支付（Apple Pay、全支付・PayPay…）。List the user\'s 行動支付 (wallets): the payment instruments a ' +
       'transaction can go through, for wallet_id on create_expense / update_transaction. A "〇〇・PayPay" entry ' +
-      'is that app scanning a PayPay code and is separate from the app itself. The list is managed by the user; ' +
-      'agents cannot add or delete wallets. Read-only.',
+      'is that app scanning a PayPay code and is separate from the app itself. Each shows its kind: 感應支付 ' +
+      '(contactless, the bound card is what the shop sees, so the merchant\'s 不收的卡 applies) or 掃碼支付 (scan). ' +
+      'The list is managed by the user; agents cannot add or delete wallets. Read-only; ' + CARD_SETTINGS_APP_ONLY,
     {},
     async () =>
       reply(async () => {
         const wallets = await client.listWallets()
         if (wallets.length === 0) return 'No wallets.'
-        return wallets.map((w) => `${w.id}  ${w.name}`).join('\n')
+        return wallets.map((w) => `${w.id}  ${w.name}  ${walletKindLabel(w.kind)}`).join('\n')
       }),
   )
 
   server.tool(
     'create_merchant',
     '新建商家（同名已存在會被拒絕，先用 list_merchants 查）。Create a merchant. A duplicate name is refused, so ' +
-      'search with list_merchants first. Optional defaults are applied by the app when the user records at this merchant.',
+      'search with list_merchants first. Optional defaults are applied by the app when the user records at this merchant. ' +
+      CARD_SETTINGS_APP_ONLY,
     {
       name: z.string().min(1).describe('Merchant name as it should appear, e.g. the shop name on the receipt'),
       default_category_id: z.string().optional().describe('Category UUID from list_categories'),
@@ -1642,8 +1669,9 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
 
   server.tool(
     'list_merchant_groups',
-    '列出通路群組（成員商家、被哪些方案使用）。List 通路群組 — user-defined sets of merchants (e.g. 「統一集團」) that ' +
-      'plans designate or exclude — with members and the plans using them. Read-only (reward:read).',
+    '列出通路群組（成員商家、被哪些方案使用、不收的卡）。List 通路群組 — user-defined sets of merchants (e.g. 「統一集團」) ' +
+      'that plans designate or exclude — with members, the plans using them and the group\'s 不收的卡 (members without ' +
+      'their own setting use it). Read-only (reward:read); ' + CARD_SETTINGS_APP_ONLY,
     { query: z.string().optional().describe('Substring of the group name') },
     async ({ query }) =>
       reply(async () => {
@@ -1651,7 +1679,7 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
         const needle = query?.trim().toLowerCase()
         const rows = needle ? groups.filter((g) => g.name.toLowerCase().includes(needle)) : groups
         if (rows.length === 0) return needle ? `No merchant group matches "${query}".` : 'No merchant groups.'
-        return rows.map((g) => formatMerchantGroup(g, names.merchants, names.plans)).join('\n')
+        return rows.map((g) => formatMerchantGroup(g, names.merchants, names.plans, names)).join('\n')
       }),
   )
 
@@ -1670,7 +1698,7 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
       reply(async () => {
         const g = await client.createMerchantGroup({ name, merchant_ids: merchant_ids ?? [] })
         const names = await rewardNames(client)
-        return `Created merchant group:\n${formatMerchantGroup(g, names.merchants, names.plans)}`
+        return `Created merchant group:\n${formatMerchantGroup(g, names.merchants, names.plans, names)}`
       }),
   )
 
@@ -1703,7 +1731,7 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
           merchant_ids: mergeGroupMembers(current.merchant_ids, { merchant_ids, add_merchant_ids, remove_merchant_ids }),
         })
         const names = await rewardNames(client)
-        return `Updated merchant group:\n${formatMerchantGroup(g, names.merchants, names.plans)}`
+        return `Updated merchant group:\n${formatMerchantGroup(g, names.merchants, names.plans, names)}`
       }),
   )
 
@@ -1858,7 +1886,8 @@ export function createZenBillServer(client: ZenBillClient, hooks: ToolHooks = {}
       'remaining spend applied, 權益 cards ranked by their best 權益 (flagged when a switch is needed), manual-mark ' +
       'plans flagged, and a foreign-fee reminder abroad. 支付回饋方案 (the wallet\'s own reward) stack on the card ' +
       'and are marked [支付回饋]; 點 plans show their ≈ value in the query currency (點數種類) and rank by it; ' +
-      'combos the merchant\'s 收款支付 rules out are hidden and counted. Give merchant_id, or q (a shop name: matched against ' +
+      'combos the merchant\'s 收款支付 or 不收的卡 rule out are hidden and counted (已隱藏 N 個這家不能用的支付 / ' +
+      '已隱藏 N 張商家不收的卡). Give merchant_id, or q (a shop name: matched against ' +
       'list_merchants; with no merchant only plans not limited to merchants count). Without amount only rates are ' +
       'compared. Only advice — never records anything. Needs reward:read (q lookup also uses merchant:write).',
     {

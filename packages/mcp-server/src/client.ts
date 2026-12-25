@@ -87,6 +87,39 @@ export interface CreateExpenseArgs {
 
 // --- Personal expenses and reward plans (ADR 0005) ---
 
+/** 卡別. */
+export type CardNetwork = 'visa' | 'mastercard' | 'jcb' | 'amex' | 'unionpay'
+
+/** 行動支付種類: contactless 感應支付 runs the bound card; scan 掃碼支付 does not. */
+export type WalletKind = 'scan' | 'contactless'
+
+/** 某個行動支付不收的卡 (by bank and/or 卡別). */
+export interface WalletCardExclusions {
+  wallet_id: string
+  bank_ids: string[]
+  card_networks: CardNetwork[]
+}
+
+/**
+ * 商家／通路群組「不收的卡」. The merchant level (bank_ids, card_networks)
+ * covers physical cards and 感應支付; wallets narrows one 行動支付. null on
+ * the merchant/group means not set (a merchant then uses its groups'); an
+ * object with every list empty means set, takes every card. Set in the app
+ * only: the API refuses it from an agent (403).
+ */
+export interface CardExclusions {
+  bank_ids: string[]
+  card_networks: CardNetwork[]
+  wallets: WalletCardExclusions[]
+}
+
+/** The bank preloaded on GET /accounts. */
+export interface AccountBank {
+  id: string
+  name: string
+  short_name?: string
+}
+
 export interface Account {
   id: string
   name: string
@@ -95,6 +128,10 @@ export interface Account {
   balance: number
   closing_day: number | null
   archived_at: string | null
+  bank_id?: string | null
+  bank?: AccountBank | null
+  /** 卡別; null = unknown. Absent on servers that predate it. */
+  card_network?: CardNetwork | null
   /** STOCK accounts only (empty or zero on the others). */
   stock_symbol?: string
   stock_market?: string
@@ -145,6 +182,8 @@ export interface Merchant {
   default_wallet_id?: string | null
   /** 商家預設權益: a 權益 of the default account's 依消費當天 權益組; absent on older servers. */
   default_benefit_id?: string | null
+  /** 不收的卡; null = not set (uses its groups'). Absent on older servers. */
+  card_exclusions?: CardExclusions | null
 }
 
 /** 行動支付: the payment instrument a transaction went through (Apple Pay, 全支付・PayPay …). */
@@ -154,6 +193,8 @@ export interface Wallet {
   sort_order: number
   transaction_count: number
   plan_count: number
+  /** Absent on older servers, which means scan. */
+  kind?: WalletKind
 }
 
 export interface Category {
@@ -448,13 +489,16 @@ export interface MerchantGroup {
   merchant_ids: string[]
   /** Plans that designate or exclude this group. */
   plan_ids: string[]
+  /** 不收的卡; null = not set. Absent on older servers. */
+  card_exclusions?: CardExclusions | null
   created_at: string
   updated_at: string
 }
 
 /**
  * Body of POST/PUT /merchant-groups. Deliberately has no accepted_wallet_ids
- * (收款支付): the API refuses it from an agent (403), it is set in the app.
+ * (收款支付) nor card_exclusions (不收的卡): the API refuses both from an agent
+ * (403), they are set in the app.
  */
 export interface MerchantGroupBody {
   name: string
@@ -586,8 +630,13 @@ export interface Recommendation {
   amount: number | null
   currency: string | null
   combos: RecommendationCombo[]
-  /** Combos left out because the merchant does not take that 行動支付 (收款支付). */
+  /**
+   * Combos left out because the merchant does not take that 行動支付 (收款支付),
+   * or takes it but not the card bound to it (不收的卡).
+   */
   hidden_wallet_count?: number
+  /** Cards left out entirely because the merchant does not take them (不收的卡). */
+  hidden_card_count?: number
 }
 
 export interface RewardProgress {

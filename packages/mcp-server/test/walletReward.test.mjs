@@ -316,7 +316,7 @@ test('formatRecommendation labels 支付回饋 and shows the ≈ value of points
   const text = formatRecommendation(recommendation, { place: '某超市' })
   assert.match(text, /\n {3}- A 卡 1%：20 TWD\n/, 'a cash plan in the query currency gets no ≈')
   assert.match(text, /- \[支付回饋\] X 支付 2%：40 點（≈ 20 TWD；部分封頂、剩餘可刷 300 TWD）/)
-  assert.match(text, /\n已隱藏 2 個商家不收的支付\n/)
+  assert.match(text, /\n已隱藏 2 個這家不能用的支付\n/)
 })
 
 test('formatRecommendation shows ≈ for a plan without notes and a foreign cash plan', () => {
