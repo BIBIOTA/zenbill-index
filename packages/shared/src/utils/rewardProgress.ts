@@ -28,11 +28,16 @@ export interface RewardMoneyOptions {
   settings?: CurrencySetting[]
 }
 
+/** 幣別的顯示前綴：`NT$`、`¥`；沒有符號的幣別用代碼加空格（`EUR `）。 */
+export function rewardCurrencyPrefix(currency: string): string {
+  const code = currency.toUpperCase()
+  return CURRENCY_SYMBOLS[code] ?? `${code} `
+}
+
 /** 例如 `NT$6,250`、`≈NT$6,250`、`¥12,000`；沒有符號的幣別用代碼加空格（`EUR 12.50`）。 */
 export function formatRewardMoney(amount: number, currency: string, opts: RewardMoneyOptions = {}): string {
   const code = currency.toUpperCase()
-  const symbol = CURRENCY_SYMBOLS[code] ?? `${code} `
-  return `${opts.converted ? '≈' : ''}${symbol}${formatAmount(amount, code, opts.settings)}`
+  return `${opts.converted ? '≈' : ''}${rewardCurrencyPrefix(code)}${formatAmount(amount, code, opts.settings)}`
 }
 
 const money = (p: RewardProgress, amount: number, settings?: CurrencySetting[]) =>

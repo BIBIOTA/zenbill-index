@@ -13,11 +13,17 @@ export function formatComboTitle(combo: RecommendationCombo): string {
   return `${cardBaseName(combo.card_label)} × ${combo.wallet?.name ?? '實體卡'}`
 }
 
-/** 有金額：「NT$18・1.5%」（方案幣別和查詢幣別不同時加 ≈）；沒金額：「3.0%」。 */
+/**
+ * 有金額：「NT$18・1.5%」（任一方案的幣別、或其點數種類的幣別和查詢幣別不同時加 ≈）；沒金額：「3.0%」。
+ * `reward_amount`／`reward_rate` 已是後端折合後的值（含點數種類換算）。
+ */
 export function formatComboReward(combo: RecommendationCombo, currency: string | null): string {
   const rate = formatRewardRate(combo.reward_rate)
   if (combo.reward_amount == null || !currency) return rate
-  const converted = combo.plans.some((p) => p.currency.toUpperCase() !== currency.toUpperCase())
+  const q = currency.toUpperCase()
+  const converted = combo.plans.some(
+    (p) => p.currency.toUpperCase() !== q || (p.point_type != null && p.point_type.currency.toUpperCase() !== q),
+  )
   return `${formatRewardMoney(combo.reward_amount, currency, { converted })}・${rate}`
 }
 

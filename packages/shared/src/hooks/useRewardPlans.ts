@@ -35,6 +35,15 @@ export const rewardProgressKeys = {
   /** 刷卡建議；和進度一樣只依賴方案與交易，沿用同一組 invalidation。 */
   recommendation: (params: RewardRecommendationParams) =>
     ['accounts', 'reward-progress', 'recommendation', params] as const,
+  /** 行動支付的支付回饋方案進度（`GET /wallets/:id/reward-progress`）。 */
+  wallet: (walletId: string, offset: number) =>
+    ['accounts', 'reward-progress', 'wallet', walletId, offset] as const,
+}
+
+/** 點數種類（`/reward-point-types`）。 */
+export const pointTypeKeys = {
+  all: ['reward-point-types'] as const,
+  list: ['reward-point-types', 'list'] as const,
 }
 
 /**
@@ -119,7 +128,15 @@ export const rewardInvalidators = {
     qc.invalidateQueries({ queryKey: ['merchants'] })
     rewardInvalidators.plans(qc)
   },
-  /** 手動標記、商家預設國家等只影響計算結果的寫入：所有進度。 */
+  /**
+   * 點數種類新增／修改／刪除：點數種類清單，加上方案與所有進度（刷卡建議依折合金額重新排名）。
+   */
+  pointTypes: (qc: QueryClient) => {
+    qc.invalidateQueries({ queryKey: pointTypeKeys.all })
+    qc.invalidateQueries({ queryKey: rewardPlanKeys.all })
+    qc.invalidateQueries({ queryKey: rewardProgressKeys.all })
+  },
+  /** 手動標記、商家預設國家、收款支付等只影響計算結果的寫入：所有進度。 */
   progress: (qc: QueryClient) => {
     qc.invalidateQueries({ queryKey: rewardProgressKeys.all })
   },
@@ -256,5 +273,24 @@ export function useClearRewardPlanMark() {
   return useMutation({
     mutationFn: (vars: RewardPlanMarkVariables) => api.delete<ApiResponse<null>>(markPath(vars)),
     onSuccess: () => rewardInvalidators.progress(qc),
+  })
+}
+
+/** `GET /wallets/:id/reward-progress` 的路徑。 */
+export function walletRewardProgressPath(walletId: string, offset: number = 0): string {
+  return `/wallets/${walletId}/reward-progress?offset=${offset}`
+}
+
+/**
+ * 行動支付的支付回饋方案在某期的進度（不含明細；每條 `plan.owner_type = wallet`）。
+ * 行動支付列表用；`walletId` 為空時不發 request。
+ */
+export function useWalletRewardProgress(walletId: string | undefined, offset: number = 0) {
+  const api = getApiClient()
+  return useQuery({
+    queryKey: rewardProgressKeys.wallet(walletId ?? '', offset),
+    queryFn: () => api.get<ApiResponse<RewardProgress[]>>(walletRewardProgressPath(walletId ?? '', offset)),
+    enabled: !!walletId,
+    select: (res) => res.data,
   })
 }

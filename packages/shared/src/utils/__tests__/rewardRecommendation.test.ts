@@ -34,6 +34,13 @@ describe('formatComboReward', () => {
     const c = combo({ reward_amount: 88.5714, reward_rate: 0.029524, plans: [plan({ currency: 'TWD' })] })
     expect(formatComboReward(c, 'JPY')).toBe('≈¥89・3.0%')
   })
+  it('≈ when a point type is valued in another currency', () => {
+    const pt = { id: 'pt', name: '示意點數', value: 0.2, currency: 'JPY' }
+    const c = combo({ reward_amount: 20, reward_rate: 0.01, plans: [plan({ unit_label: '點', point_type: pt })] })
+    expect(formatComboReward(c, 'TWD')).toBe('≈NT$20・1.0%')
+    const same = combo({ plans: [plan({ unit_label: '點', point_type: { ...pt, currency: 'TWD' } })] })
+    expect(formatComboReward(same, 'TWD')).toBe('NT$10・1.0%')
+  })
   it('rate only without an amount', () => {
     expect(formatComboReward(combo({ reward_amount: null, reward_rate: 0.03 }), null)).toBe('3.0%')
   })

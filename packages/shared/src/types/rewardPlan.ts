@@ -20,8 +20,20 @@ export type RewardLocationType = 'any' | 'domestic' | 'overseas' | 'countries'
 /** 計入模式：`auto` 符合條件就計入；`manual` 只有手動勾選的才計入。 */
 export type RewardInclusionMode = 'auto' | 'manual'
 
-/** 顯示用單位；1 點視為 1 元，不換算。 */
+/** 顯示用單位；點數的價值看方案的點數種類（沒選時 1 點 = 1 單位方案幣別）。 */
 export type RewardUnitLabel = '元' | '點'
+
+/**
+ * 方案歸屬：`account` 掛在一組帳戶上（卡的方案）；`wallet` 掛在行動支付上（支付回饋方案）。
+ * 舊回應沒有這個欄位時視為 `account`（見 `rewardPlanOwnerType`）。
+ */
+export type RewardPlanOwnerType = 'account' | 'wallet'
+
+/**
+ * 指定條件：`any` 指定商家（含群組）或指定行動支付符合一個就算；`all` 兩側都設定時兩側都要符合。
+ * 舊回應沒有這個欄位時視為 `any`（見 `rewardPlanDesignationMode`）。
+ */
+export type RewardDesignationMode = 'any' | 'all'
 
 /** 日期條件：`weekday` 只算非假日、`holiday` 只算假日（週末＋國定假日；補班日算平日）。 */
 export type RewardDayCondition = 'any' | 'weekday' | 'holiday'
@@ -67,6 +79,16 @@ export interface RewardPlan {
   excluded_merchant_group_ids: string[]
   /** `day_condition ≠ any` 且今年的行事曆未匯入（暫以週末判斷）→ UI 顯示「假日資料未匯入」 */
   holiday_calendar_missing: boolean
+  /** 歸屬；`wallet` 時 `account_ids`、`benefit_id`、`wallet_ids`、`excluded_wallet_ids` 都是空的 */
+  owner_type?: RewardPlanOwnerType
+  /** 支付回饋方案的歸屬行動支付（≥ 1）；卡的方案為空陣列 */
+  owner_wallet_ids?: string[]
+  /** 支付回饋方案的限定綁定卡；空陣列 = 綁什麼都算 */
+  bound_account_ids?: string[]
+  /** 指定商家與指定行動支付是「或」還是「且」 */
+  designation_mode?: RewardDesignationMode
+  /** `unit_label = 點` 時選的點數種類；null = 1 點 = 1 單位方案幣別 */
+  point_type_id?: string | null
   created_at: string
   updated_at: string
 }
@@ -98,6 +120,16 @@ export interface RewardPlanInput {
   /** 同一群組不能同時指定與排除 */
   merchant_group_ids?: string[]
   excluded_merchant_group_ids?: string[]
+  /** 預設 `account` */
+  owner_type?: RewardPlanOwnerType
+  /** `owner_type = wallet` 時 ≥ 1 */
+  owner_wallet_ids?: string[]
+  /** 只用在 `owner_type = wallet` */
+  bound_account_ids?: string[]
+  /** 預設 `any` */
+  designation_mode?: RewardDesignationMode
+  /** 預設 null */
+  point_type_id?: string | null
 }
 
 /** 一條方案在某個計算期間的進度（帳戶頁、總覽共用；不含明細）。 */
@@ -239,7 +271,18 @@ export interface RecommendationPlan {
   /** 沒輸入金額時才有：單筆最低金額（只加註、不擋） */
   min_single_amount_note: number | null
   needs_manual_mark: boolean
+  /** `card` 卡的方案；`wallet` 支付回饋方案。舊回應沒有時視為 `card` */
+  source?: RecommendationPlanSource
+  /** 方案選的點數種類；沒選時 null */
+  point_type?: RecommendationPointType | null
+  /** `reward` 折合成查詢幣別的金額（點數 × 每點價值、再換匯）；沒輸入金額時 null */
+  reward_value?: number | null
 }
+
+export type RecommendationPlanSource = 'card' | 'wallet'
+
+/** 刷卡建議明細內嵌的點數種類。 */
+export type RecommendationPointType = Pick<RewardPointType, 'id' | 'name' | 'value' | 'currency'>
 
 export interface WalletRef {
   id: string
@@ -274,8 +317,9 @@ export interface RecommendationCombo {
   wallet: WalletRef | null
   /** 回饋和這列完全一樣、被收進來的行動支付 */
   equivalent_wallets: WalletRef[]
-  /** 查詢幣別；沒輸入金額時 null */
+  /** 查詢幣別的折合金額（含點數種類換算）；沒輸入金額時 null */
   reward_amount: number | null
+  /** 折合後的回饋率 */
   reward_rate: number
   /** 有權益組時代表最佳權益（加上不分權益的方案） */
   plans: RecommendationPlan[]
@@ -292,6 +336,8 @@ export interface RewardRecommendation {
   amount: number | null
   currency: string | null
   combos: RecommendationCombo[]
+  /** 因商家收款支付而沒列出的組合數；舊回應沒有時視為 0（見 `formatHiddenWalletNote`） */
+  hidden_wallet_count?: number
 }
 
 export interface RewardRecommendationParams {
@@ -382,6 +428,8 @@ export interface MerchantGroup {
   merchant_ids: string[]
   /** 指定或排除這個群組的方案（刪除確認用） */
   plan_ids: string[]
+  /** 收款支付：null = 未設定；[] = 只收實體卡（見 `resolveAcceptedWallets`） */
+  accepted_wallet_ids?: string[] | null
   created_at: string
   updated_at: string
 }
@@ -391,6 +439,8 @@ export interface MerchantGroupInput {
   /** 1–50 字、使用者內唯一 */
   name: string
   merchant_ids: string[]
+  /** 收款支付；null 清除設定、[] 只收實體卡，不送則不動。agent 帶這欄 → 403 */
+  accepted_wallet_ids?: string[] | null
 }
 
 // === 指定權益、當月權益、商家預設權益 ===
@@ -459,4 +509,28 @@ export interface BenefitDeleteConflict {
   plan_ids: string[]
   /** 非刪權益情境（所有回饋相關 409 都帶）為 0 */
   transaction_count: number
+}
+
+// === 點數種類（/reward-point-types）===
+
+/** 一種點數的價值：1 點 = `value` 單位 `currency`。 */
+export interface RewardPointType {
+  id: string
+  /** 1–50 字、使用者內唯一 */
+  name: string
+  /** > 0 */
+  value: number
+  currency: string
+  created_at: string
+  updated_at: string
+}
+
+/**
+ * `POST /reward-point-types`、`PUT /reward-point-types/:id` 的 body。
+ * DELETE 被方案使用 → 409 `{ plan_ids }`，用 `getConflictPlanIds` 取。
+ */
+export interface RewardPointTypeInput {
+  name: string
+  value: number
+  currency: string
 }

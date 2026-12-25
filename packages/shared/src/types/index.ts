@@ -272,6 +272,8 @@ export interface Merchant {
   default_benefit_id: string | null
   /** 所屬通路群組 */
   group_ids: string[]
+  /** 收款支付：null = 未設定（沿用群組，見 `resolveAcceptedWallets`）；[] = 只收實體卡 */
+  accepted_wallet_ids?: string[] | null
   created_at: string
   updated_at: string
 }
@@ -293,6 +295,8 @@ export interface CreateMerchantInput {
   default_benefit_id?: string | null
   /** 所屬通路群組；PUT 有給就整筆取代，沒給不動 */
   group_ids?: string[]
+  /** 收款支付；null 清除設定、[] 只收實體卡，不送則不動。agent 帶這欄 → 403 */
+  accepted_wallet_ids?: string[] | null
 }
 
 // === Wallet（行動支付）===
